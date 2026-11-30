@@ -22,7 +22,7 @@ import { resendPicture } from './sidebar/picture'
 import { layoutOption, showSidebar, startSidebar } from './sidebar/sidebar'
 import { markRunning, noteAnswering, noteCall, noteHere, noteEffortCommand, noteRename, noteTranscript, refreshModelLimits, refreshStatus, requestGitRefresh, startStatus, unmarkRunning } from './status/status'
 import { findTurnForLine, summarize } from './activity/summary'
-import { holdEditFocus, serveTodoTool, startTodos, startTodoTurn } from './todo/todo'
+import { expireUndo, holdEditFocus, serveTodoTool, startTodos, startTodoTurn } from './todo/todo'
 import { judgeTodoEnd, judgeTodoStart, startTodoJudge } from './todo/todo-judge'
 import { gateLaunches, unverifiedLine } from './relay/gate'
 import { noteLightAnswerEnd, noteLightTurnEnd } from './relay/relay-light'
@@ -71,6 +71,7 @@ export const register: Register = (on, options) => {
       const isOffered = await startTodoTurn($, e.text).catch(() => false)
       // Not awaited: the question is judged against the waiting to-dos (likely) while the answer starts.
       void judgeTodoStart($, e.text, isOffered).catch(() => undefined)
+      await expireUndo($).catch(() => undefined)
     }
     if (e.agentId === undefined) await closeEffortPicker($).catch(() => undefined)
     // Not awaited: the status is read while the model starts its answer, so what changed while idle
@@ -122,6 +123,7 @@ export const register: Register = (on, options) => {
       void noteTurnDone($, e.turnId).catch(() => undefined)
       // Not awaited: the answer is judged against the to-dos in progress (likely).
       void judgeTodoEnd($, e).catch(() => undefined)
+      await expireUndo($).catch(() => undefined)
       await refreshStatus($).catch(() => undefined)
       // Not awaited: a request to the usage endpoint, when this answer's requests may have moved a
       // model's weekly limit, at most one a minute.
@@ -179,6 +181,7 @@ export const register: Register = (on, options) => {
   on('prompt.edit', ($, e, next) => {
     void resendPicture($).catch(() => undefined)
     void noteHere($, true).catch(() => undefined)
+    void expireUndo($).catch(() => undefined)
 
     return next(e)
   }).catch(($, e, next) => next(e))

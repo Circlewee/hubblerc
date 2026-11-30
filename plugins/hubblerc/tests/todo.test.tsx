@@ -793,6 +793,27 @@ test('✕ and "완료 N개 지우기" leave "↶ 되돌리기 (N개)"; it brings
   await later.unmount()
 })
 
+test('"↶ 되돌리기" goes at the first question or answer\'s end once five minutes passed since the delete', async ($, on) => {
+  const standIn = standInForEngine(on)
+  memoryStore(on, { sidebarTab: 'todo', [KEY]: { items: [item(1, 'pending'), item(2, 'pending')], nextId: 3 } })
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: PANE_PROPS })
+  await ui.press({ key: 'todo-delete-1' })
+
+  // Within five minutes, a question and its answer leave it.
+  await standIn.clock.advance(4 * 60_000)
+  await $.turn.start({ text: '질문', turnId: 't1' })
+  await $.turn.complete({ answer: '', isAborted: false, reason: 'answer', turnId: 't1', durationMs: 1000 })
+  expect((await ui.find({ key: 'todo-undo' }))?.text).toBe('↶ 되돌리기 (1개)')
+
+  // Past them, nothing happens until an event; the answer's end then takes it away.
+  await standIn.clock.advance(2 * 60_000)
+  expect(await ui.find({ key: 'todo-undo' })).toBeDefined()
+  await $.turn.start({ text: '다음 질문', turnId: 't2' })
+  expect(await ui.find({ key: 'todo-undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('/todo 휴지통 lists what was deleted; /todo 복원 <번호> brings one back; neither takes a word for a number', async ($, on) => {
   standInForEngine(on)
   const stored = memoryStore(on, { [KEY]: { items: [item(1, 'pending')], nextId: 3, trash: [{ ...item(2, 'in_progress', { turn: 6 }), deletedAt: NOW }] } })

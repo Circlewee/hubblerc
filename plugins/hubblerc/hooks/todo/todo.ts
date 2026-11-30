@@ -91,10 +91,13 @@ let offered: { id: number; text: string; isInDraft: boolean } | null = null
 
 /**
  * The items the last ✕ or "완료 N개 지우기" moved to the trash, by their project's key: what
- * "↶ 되돌리기" brings back. Gone on the next change to the list made in this session (a write, a
- * status, a delete, an edit), on ↗, and with the session. The module's, not state: a press writes it.
+ * "↶ 되돌리기" brings back, and when. Gone on the next change to the list made in this session (a
+ * write, a status, a delete, an edit), on ↗, with the session, and at the first question, answer's end
+ * or prompt edit once UNDO_MS passed. The module's, not state: a press writes it.
  */
-let undo: { key: string; ids: number[] } | null = null
+let undo: { key: string; ids: number[]; at: number } | null = null
+/** How long "↶ 되돌리기" stays: looked at on events, no timer of its own. */
+const UNDO_MS = 5 * 60_000
 
 /**
  * The item the sidebar's field edits, by its project's key and id, and the key of the field this edit
@@ -354,7 +357,14 @@ export async function clearDoneTodos($: EngineInterface): Promise<void> {
 }
 
 async function leaveUndo($: EngineInterface, ids: number[]): Promise<void> {
-  undo = { key: todoStoreKey(await todoHome($)), ids }
+  undo = { key: todoStoreKey(await todoHome($)), ids, at: await $.clock.now() }
+  await redraw($)
+}
+
+/** At a question, an answer's end or a prompt edit: "↶ 되돌리기" gone once UNDO_MS passed since the delete. */
+export async function expireUndo($: EngineInterface): Promise<void> {
+  if (undo === null || (await $.clock.now()) - undo.at < UNDO_MS) return
+  undo = null
   await redraw($)
 }
 
