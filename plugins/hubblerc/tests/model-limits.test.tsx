@@ -127,7 +127,9 @@ test("as a question goes out, the sidebar showing, Fable's week is read with the
   expect(await fableLine($)).toBe('Fable ')
 })
 
-test('an idle session asks the usage endpoint once, when the sidebar first shows, and never again', async ($, on) => {
+// Three idle hours wake the status timers about 2,500 times: about a second alone, past the default
+// five run beside the other test files.
+test('an idle session asks the usage endpoint once, when the sidebar first shows, and never again', { timeoutMs: 15_000 }, async ($, on) => {
   const standIn = standInForEngine(on)
   memoryStore(on)
   standIn.signIn = 'bearer'
