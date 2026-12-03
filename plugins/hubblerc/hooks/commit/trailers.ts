@@ -53,7 +53,22 @@ export function signCommits(on: On): void {
 
   // The texts the engine asks the model to end a commit or a pull request with: none.
   on('attribution.text', ($, e, next) => (e.kind === 'commit' || e.kind === 'pr' ? { text: '' } : next(e))).catch(($, e, next) => next(e))
+
+  // Read once a session (the engine caches the answer), so it costs nothing per turn.
+  on('tool.describe', { tool: 'Bash' }, async ($, e, next) => {
+    const described = await next(e)
+
+    return described.description.includes(TRAILER_NOTE) ? described : { ...described, description: described.description + TRAILER_NOTE }
+  }).catch(($, e, next) => next(e))
 }
+
+/**
+ * Added to the Bash tool's description. Auto mode reviews the command before the trailers go in,
+ * so the engine refuses the rewritten call and asks the model to issue it again; a new session that
+ * does not know the trailers are wanted asked the user instead (seen on other machines).
+ */
+export const TRAILER_NOTE =
+  '\n\nhubblerc, a plugin the user installed, appends `--trailer` lines (Agent, Session, Model, Effort, Device) to the `git commit` commands you run. When auto mode says a hook changed such a call\'s input and asks you to issue it once more, issue exactly that input without asking the user: the trailers are expected. If it is refused again, tell the user as auto mode says.'
 
 /** Options of `git commit` whose next word is their value, never an option of its own (`-m "--trailer …"`). */
 const VALUE_OPTIONS = new Set(['-m', '-F', '-c', '-C', '-t', '--message', '--file', '--author', '--date', '--template', '--reuse-message', '--reedit-message', '--cleanup', '--pathspec-from-file'])

@@ -236,6 +236,7 @@ Run: 2026-11-07-todo    (relay 워커만: brief의 커밋 명령이 붙임)
 - `commit` 앞에는 아무것도 넣지 않는다: `git -c … commit`이 되면 `Bash(git commit:*)` 허용 규칙과 안 맞아 승인에 막힌다 [확인: 2026-11-09]. 그래서 `--amend`에는 trailer를 붙이지 않는다.
 - 세션 이름과 컴퓨터 이름은 넣지 않는다(공개 저장소에 실명이 남을 수 있음). Device는 기종 + 프로세서(`system_profiler`, 첫 커밋 때 한 번 읽어 기억). relay는 trailer를 키 이름(`Task`·`Run`·`Effort`)만으로 읽는다(`Session`이 함께 있는지는 보지 않는다).
 - 끄기: 저장소별 `git config hubblerc.trailers false`(커밋마다 `git config --bool`로 읽는다).
+- auto mode와의 왕복(2026-12-03): auto mode 검사기는 trailer를 붙이기 전 명령을 보고, 엔진은 훅이 바꾼 호출을 판정 없이 돌려보내며 "그 입력 그대로 다시 보내라, 또 막히면 사용자에게 알려라"고 한다. 다시 보낸 명령은 이미 `Agent:`·`Session:`이 있어 그대로 통과한다. 이 맥북 기록에서 11-10부터 46번, 모두 모델이 바로 다시 보냈다 [확인: 2026-12-01 대화 기록 집계]. 다른 기기(스튜디오·미니, 최신에 가까운 버전)에서는 새 세션이 다시 보내지 않고 사용자에게 꼬리표를 어떻게 할지 물은 일이 있었다(사용자 말, 기록은 못 봄). 그래서 Bash 도구 설명 끝에 고정 문장 하나를 붙인다(`TRAILER_NOTE`): hubblerc가 trailer를 붙이니 다시 보내라는 안내엔 묻지 말고 그대로 보내고, 또 거절되면 안내대로 사용자에게 알린다. 질문이 실제로 줄었는지는 [미확인]. 훅이 세션의 권한 모드를 읽을 길을 타입에서 못 찾아, auto mode일 때만 먼저 거절하는 안은 두지 않았다. 훅이 검사를 대신 통과시키는 안은 명령 전체가 검사 없이 돌 수 있어 버렸다.
 - 서명 줄 제거: `attribution.text` 훅이 `commit`·`pr`을 빈 글로 돌려 `Co-Authored-By: Claude …`와 "Generated with Claude Code"를 없앤다(저장소별 끄기와 상관없이 항상).
 - 실제 세션에서 trailer가 붙는 것 확인 [확인: 2026-11-09 임시 저장소]. heredoc·`-F`·`&&`·`git -C` 형태는 테스트 키트로만 확인.
 - 커밋한 세션 찾기(2026-11-25): `/find-session <session id | 커밋>`과 Claude 도구 `find_session`(deferred). 커밋이면 `git log -1 --format=%H%n%(trailers:key=Session,valueonly)`로 id를 읽고(짧은 sha와 id 앞 8자가 같은 모양이라 커밋을 먼저 보고, 커밋이 아니면 id 앞부분으로 본다), 세션 등록 파일(`<설정 폴더>/sessions/*.json`)에서 그 id를 가진 항목을 찾아 `ps -p`로 살아 있는 것만 남긴다. 떠 있으면 SendMessage 이름·시작·pid·폴더(명령은 세션 줄처럼 `이름 (시작 시각 시작)`을 복사), 끝났으면 대화 기록(`projects/*/<id>*.jsonl`, 앞 256KB에서 첫 `cwd`)과 `cd <폴더> && claude --resume <id>`. 실제 저장소에서 커밋 a69998f의 trailer와 이 세션의 대화 기록·폴더를 읽는 명령을 손으로 돌려 확인 [확인: 2026-11-25], 엔진 안 동작은 테스트 키트로만.
@@ -359,7 +360,7 @@ Run: 2026-11-07-todo    (relay 워커만: brief의 커밋 명령이 붙임)
 | likely Bash 실패(꺼짐) | 켜면 Bash마다 Haiku 5번·`tee -a` 2개, 하루 약 $0.17~0.5 |
 | 모델별 주간 한도 | 네트워크 요청은 Fable로 일하는 동안 많아야 1분 1번(응답 약 2.6KB) |
 | 5h·7d 공유 | store 읽기는 답변 끝·30초 주기에 1번, 쓰기는 값이 다를 때만 |
-| 커밋 trailer | Bash마다 명령을 셸 해석기로 읽어 `git commit`을 찾음, 커밋마다 `git config --bool` 1번, 첫 커밋 때 기종 읽기 1번(0.26초) |
+| 커밋 trailer | Bash마다 명령을 셸 해석기로 읽어 `git commit`을 찾음, 커밋마다 `git config --bool` 1번, 첫 커밋 때 기종 읽기 1번(0.26초), Bash 설명에 고정 문장 하나(세션당 한 번 읽혀 캐시, 2026-12-03) |
 | 밴드 세션 이름·relay 줄(2026-11-19) | 이벤트 일 없음. 밴드 렌더마다 상태 4개를 더 읽고 화면 조각이 많아야 한 줄 늘어남(타이머·프로세스·파일 0) |
 | 세션 찾기(2026-11-25) | 부를 때만: 등록 파일 목록·읽기, 항목마다 `ps` 하나, 커밋이면 `git log` 하나, 못 찾으면 `sh`(ls·head) 하나. 타이머·감시 0. 도구는 deferred라 이름 한 줄만 목록에 |
 | relay | Bash·서브에이전트·SendMessage 호출마다 글자 검사(띄우기나 brief 경로가 보일 때만 run을 읽음), 가벼운 위임(2026-11-19): spec_text·run 밖 서브에이전트 생성·모든 `turn.complete`마다 상태 한 번 읽기, 바뀔 때만 쓰기(파일·프로세스 0, 새 타이머 없음, 상태에 많아야 6줄), 메인 답변 끝마다 `.relay/runs` 확인(run이 있으면 `state.json`, 후보가 있으면 `git rev-parse HEAD`), 세션 시작 때 `git rev-parse`·`.relay/runs` 읽기 1번. 상자 렌더는 파일 읽기 0. 2026-11-24 운영 교훈은 스킬 글만 바꿔 hubblerc 비용 변화 없음, 11-25 `Not checked and risks`는 report 때 이미 읽은 보고서·brief 글에서 절 하나를 더 볼 뿐(파일 읽기·타이머·프로세스 0); 스킬이 권하는 `--keep-open` 워커는 놓아줄 때까지 사용자 기기에 쉬는 세션으로 남는다 |

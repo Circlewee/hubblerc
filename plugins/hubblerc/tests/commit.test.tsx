@@ -143,6 +143,18 @@ test("Claude Code's own attribution lines are dropped from commits and pull requ
   expect((await $.attribution.text({ kind: 'exemption', text: 'an engine sentence' })).text).toBe('an engine sentence')
 })
 
+test('the Bash tool says, once, that commits get trailers and a re-issue asked for needs no question; other tools are untouched', async ($, on) => {
+  on('tool.describe', (_, e) => ({ description: e.description }))
+  const provider = { plugin: 'engine', tier: 'core' } as const
+
+  const bash = await $.tool.describe({ tool: 'Bash', description: 'Executes a bash command.', provider })
+  expect(bash.description.startsWith('Executes a bash command.')).toBe(true)
+  expect(bash.description.split('without asking the user').length).toBe(2)
+
+  const read = await $.tool.describe({ tool: 'Read', description: 'Reads a file.', provider })
+  expect(read.description).toBe('Reads a file.')
+})
+
 test('a commit that names Agent or Session itself is left as written; Task and Run alone are not a signature', async ($, on) => {
   const seen = standIn(on)
   await request($)
