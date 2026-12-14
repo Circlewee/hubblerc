@@ -5,7 +5,7 @@ import type { EffortLevel } from '../../types'
 import { EFFORT_LEVELS } from '../effort/levels'
 import { COLORS, textStyle } from '../shared/style'
 import type { Segment } from '../shared/style'
-import { activityParts, lastAnswer, requestSegments, SEPARATOR, statusParts } from './band-format'
+import { activityParts, lastAnswer, NARROW_BAND_COLUMNS, requestSegments, SEPARATOR, statusParts } from './band-format'
 import { choose, EFFORT_KEY_ACTION, togglePicker } from '../effort/effort-picker'
 import { isAppSurface } from '../shared/pane'
 import { burnoutMinutes, requestTime } from './forecast'
@@ -81,7 +81,9 @@ export function showBand(on: On, layout: Layout, autoByDefault: boolean): void {
     const id = await read($, sessionId)
     const peer = await read($, peerName)
     const session = id === '' ? undefined : sessionLabel(id, await read($, sessionName), peer)
-    const relay = relayBandLine(await read($, relayStatus), COLORS)
+    // Narrow (a phone): no relay line and no summary of the last answer, which closes the answer itself.
+    const isNarrow = e.props.bodyColumns < NARROW_BAND_COLUMNS
+    const relay = isNarrow ? [] : relayBandLine(await read($, relayStatus), COLORS)
     // Read so the timer's writes redraw elapsed times and countdowns.
     await read($, tick)
     const now = await $.clock.now()
@@ -205,7 +207,7 @@ export function showBand(on: On, layout: Layout, autoByDefault: boolean): void {
         )}
         {pickerOpenedAt !== null ? (
           slider
-        ) : (
+        ) : isNarrow ? null : (
           <Text dimColor wrap="truncate-end">
             {lastAnswer(turnList)}
           </Text>

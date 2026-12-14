@@ -225,6 +225,28 @@ test("the band ends line 1 with the session's name as the sidebar does, a press 
   await ui.unmount()
 })
 
+test('under 80 columns the band leaves out the relay line and the last answer, and keeps the rest', async ($, on) => {
+  standInForEngine(on)
+  await start($)
+  const spec = (await $.tool.call({ tool: 'mcp__hubblerc__relay', action: 'spec_text', id: 'T21', title: 'Fix the band', goal: 'Fix it.', model: 'claude-sonnet-5-5', effort: 'high', edit_scope: ['hooks/**'], done_when: [{ text: 'tests pass', command: 'make test' }], runner_kind: 'claude' } as never)) as { deny?: string }
+  expect(spec.deny).toBeUndefined()
+
+  const wide = await $.ui.mount({ ...BAND, surface: 'terminal', props: { ...BAND_PROPS, bodyColumns: 80 } })
+  expect((await wide.find({ type: 'Text', text: /^relay {2}/ }))?.text).toBe('relay  light ready 1')
+  expect((await wide.find({ type: 'Text', text: /직전/ }))?.text).toBe('직전 답변 없음')
+  await wide.unmount()
+
+  const narrow = await $.ui.mount({ ...BAND, surface: 'terminal', props: { ...BAND_PROPS, bodyColumns: 79 } })
+  expect(await narrow.find({ type: 'Text', text: /^relay {2}/ })).toBeUndefined()
+  expect(await narrow.find({ type: 'Text', text: /직전/ })).toBeUndefined()
+  expect((await narrow.find({ type: 'Text', text: /^Opus/ }))?.text).toBe('Opus 5.5')
+  expect((await narrow.find({ type: 'Text', text: /대기 중/ }))?.text).toBe('· 대기 중')
+  // The effort slider still opens in the last answer's place.
+  await narrow.press({ key: 'effort' })
+  expect(await narrow.find({ type: 'Text', text: /숫자로 선택/ })).toBeDefined()
+  await narrow.unmount()
+})
+
 test("the band's relay line counts each group's tasks by status, a run's waiting decisions too", () => {
   const task = (status: string) => ({ key: 'A', id: 'A', rev: 1, title: 'A', status, model: 'm', effort: 'e', runner: '', dispatchedAt: null })
   const text = (line: { text: string }[]) => line.map(segment => segment.text).join('')

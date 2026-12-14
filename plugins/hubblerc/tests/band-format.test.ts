@@ -81,6 +81,26 @@ test('line 1 drops 7d, then the project name, then the bars, to fit a narrow ban
   expect(statusParts(full, 200).at(-1)).toEqual([{ text: 'hubblerc-1b', role: 'session' }])
 })
 
+test('line 1 cuts a long branch name to fit once all else is given up, the uncommitted mark kept', () => {
+  const input = {
+    model: 'claude-fable-5-2',
+    effort: 'high',
+    isOverridden: false,
+    isAuto: true,
+    usage: { contextPercent: 51, fiveHour: { percent: 32, resetsAt: new Date(NOW + 107 * 60_000).toISOString() } },
+    project: 'finance',
+    git: { branch: 'feat/notify-ingest-server', isDirty: true },
+    now: NOW,
+  }
+  const text = (columns: number) => statusParts(input, columns).map(part => part.map(s => s.text).join('')).join(' │ ')
+
+  expect(text(200)).toContain('finance feat/notify-ingest-server*')
+  // A folded phone (about 64 columns): the line took 76 and went onto a second row.
+  expect(text(64)).toBe('Fable 5.2 · auto high │ ctx 51% │ 5h 32% ↻1h47m │ feat/notify-…*')
+  expect(partsWidth(statusParts(input, 64))).toBe(64)
+  expect(partsWidth(statusParts(input, 55))).toBe(55)
+})
+
 test('line 1 marks a usage percent that runs high, and an effort chosen for the session', () => {
   const parts = statusParts(
     { model: 'claude-opus-5-5', effort: 'high', isOverridden: true, usage: { contextPercent: 90 }, project: 'p', git: null, now: NOW },

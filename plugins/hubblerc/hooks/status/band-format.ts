@@ -5,7 +5,7 @@ import { cacheShare, tokenCount } from './forecast'
 import { formatDuration, summarize } from '../activity/summary'
 import { COLORS } from '../shared/style'
 import type { Palette, Segment } from '../shared/style'
-import { cellWidth } from '../shared/text-width'
+import { cellWidth, clipCells } from '../shared/text-width'
 import { countdown, elapsed } from '../shared/time-text'
 
 const BAR_CELLS = 8
@@ -125,7 +125,10 @@ const WIDE_PERCENT_CELLS = 5
 type BarStyle = { cells: number; isWide: boolean; labelCells?: number }
 
 /** `isClose`: the resets written close (`↻1h30m`), the last thing given up before the line is cut. */
-type StatusShape = { bars: boolean; sevenDay: boolean; sevenDayReset: boolean; projectName: boolean; session: boolean; isClose?: boolean }
+type StatusShape = { bars: boolean; sevenDay: boolean; sevenDayReset: boolean; projectName: boolean; session: boolean; isClose?: boolean; branchCells?: number }
+
+/** A band narrower than this (a phone) leaves out the relay line and the last answer's summary. */
+export const NARROW_BAND_COLUMNS = 80
 
 /** Line 1, as parts to join with SEPARATOR, made to fit `columns` by dropping the least needed first. */
 export function statusParts(input: StatusInput, columns: number): Segment[][] {
@@ -139,10 +142,16 @@ export function statusParts(input: StatusInput, columns: number): Segment[][] {
     { bars: false, sevenDay: false, sevenDayReset: false, projectName: false, session: false, isClose: true },
   ]
   let parts: Segment[][] = []
+  let last: StatusShape | undefined
   for (const shape of shapes) {
     parts = buildStatus(input, shape)
+    last = shape
     if (partsWidth(parts) <= columns) break
   }
+  // Still over with all else given up: the branch's name is cut to what is left, so the line stays
+  // on one row (2026-12-14: a 25-cell branch took it onto a second row on a phone).
+  const over = partsWidth(parts) - columns
+  if (over > 0 && last !== undefined && input.git !== null) parts = buildStatus(input, { ...last, branchCells: Math.max(1, cellWidth(input.git.branch) - over) })
 
   return parts
 }
@@ -214,7 +223,7 @@ function buildStatus(input: StatusInput, shape: StatusShape): Segment[][] {
   if (shape.projectName || input.git === null) where.push({ text: input.project })
   if (input.git !== null) {
     if (where.length > 0) where.push({ text: ' ' })
-    where.push({ text: input.git.branch, color: (input.palette ?? COLORS).branch })
+    where.push({ text: shape.branchCells === undefined ? input.git.branch : clipCells(input.git.branch, shape.branchCells), color: (input.palette ?? COLORS).branch })
     if (input.git.isDirty) where.push({ text: '*', color: (input.palette ?? COLORS).dirty })
   }
   if (where.some(segment => segment.text.trim() !== '')) parts.push(where)
