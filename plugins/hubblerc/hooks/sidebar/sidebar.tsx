@@ -411,7 +411,10 @@ export function showSidebar(on: On, layout: Layout, autoByDefault: boolean): voi
     if (e.origin.kind === 'person') isDismissed = true
     isPeeking = false
     const closed = await next(e)
-    await update($, tick, n => n + 1)
+    // The close the sidebar's own drawing asks for (the terminal narrowed) runs inside that render,
+    // where the engine refuses a state write: then the band is asked to draw again without one
+    // (2026-12-14: the refusal thrown left a notice up, and the band away after the close).
+    await update($, tick, n => n + 1).catch(() => $.ui.invalidate('ui.render'))
 
     return closed
   }).catch(($, e, next) => next(e))
