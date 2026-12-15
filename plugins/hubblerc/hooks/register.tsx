@@ -189,7 +189,7 @@ export const register: Register = (on, options) => {
 
   // relay's pause: only a prompt the person sent themselves lets a paused run go on. Not awaited.
   on('prompt.submit', ($, e, next) => {
-    if (isHumanPrompt(e.origin.kind)) void noteHumanPrompt($).catch(() => undefined)
+    if (isHumanPrompt(e.origin.kind, e.text)) void noteHumanPrompt($).catch(() => undefined)
 
     return next(e)
   }).catch(($, e, next) => next(e))

@@ -1660,8 +1660,12 @@ test('a run pauses on a second or later fail in a row with three or more finding
 })
 
 test("only the person's own prompt counts as their answer", () => {
-  expect(['composer', 'bridge'].map(isHumanPrompt)).toEqual([true, true])
-  expect(['sdk', 'task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'plugin', 'unclassified', 'auto-continuation', 'slack-ping'].some(isHumanPrompt)).toBe(false)
+  expect(['composer', 'bridge'].map(kind => isHumanPrompt(kind, '계속 가자'))).toEqual([true, true])
+  // Orca types its wake line into the lead's terminal: the engine stamps it as the person's Enter.
+  expect(isHumanPrompt('composer', '\nYou have 1 orchestration message. Run `orca orchestration check --run run_a1b2c3`.')).toBe(false)
+  expect(isHumanPrompt('composer', 'You have 3 orchestration messages. Run `orca orchestration check --run run_9f`.\n')).toBe(false)
+  expect(isHumanPrompt('composer', 'You have 1 orchestration message. 그건 내가 볼게, 계속해')).toBe(true)
+  expect(['sdk', 'task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'plugin', 'unclassified', 'auto-continuation', 'slack-ping'].some(kind => isHumanPrompt(kind))).toBe(false)
 })
 
 /** Packages what is done and records V<n> as a fail listing that many findings. */
@@ -1675,8 +1679,8 @@ async function failedWith($: Engine, sim: Sim, id: string, findings: number) {
 }
 
 /** A prompt entering the session as the engine raises it, from the person's own Enter or from elsewhere; the hook's note is not awaited, so a few turns of the queue. */
-async function prompted($: Engine, kind: string): Promise<void> {
-  await ($.prompt as unknown as { submit: (e: unknown) => Promise<unknown> }).submit({ origin: { kind }, text: 'go on', wait: false })
+async function prompted($: Engine, kind: string, text = 'go on'): Promise<void> {
+  await ($.prompt as unknown as { submit: (e: unknown) => Promise<unknown> }).submit({ origin: { kind }, text, wait: false })
   for (let i = 0; i < 5; i++) await Promise.resolve()
 }
 
@@ -1721,6 +1725,7 @@ test('a paused run takes no task and no launch until the person answered after t
   // A worker's report or another session's message after the verdict is not the person.
   await prompted($, 'peer-send-message')
   await prompted($, 'task-notification')
+  await prompted($, 'composer', 'You have 1 orchestration message. Run `orca orchestration check --run run_a1`.')
   const early = await relay($, { action: 'resume', run: RUN, reason: 'go on' })
   expect(early.deny).toContain('paused 뒤에 없어 풀지 않았습니다')
   expect(early.deny).toContain('AskUserQuestion의 답은 세지 않습니다')

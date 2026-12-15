@@ -814,8 +814,14 @@ export function pauseOf(verdicts: readonly RelayVerdict[]): Pause | undefined {
   return { verdict, previous, findings: verdict.findings, before: previous.findings, streak: firstPass < 0 ? verdicts.length : firstPass }
 }
 
-/** Where a human's own prompt comes from (`prompt.submit`'s origin): typed at the terminal, or sent through Remote Control. */
-export const isHumanPrompt = (kind: string): boolean => kind === 'composer' || kind === 'bridge'
+/** What Orca types into a lead's terminal when a worker has something for it: stamped as the person's own Enter, and not theirs. */
+const ORCA_WAKE = /^\s*You have \d+ orchestration messages?\. Run `orca orchestration check --run \S+`\.\s*$/
+
+/**
+ * Whether a prompt is the person's own (`prompt.submit`'s origin and text): typed at the terminal
+ * or sent through Remote Control, and not Orca's wake line.
+ */
+export const isHumanPrompt = (kind: string, text = ''): boolean => (kind === 'composer' || kind === 'bridge') && !ORCA_WAKE.test(text)
 
 // ── The verdict ──────────────────────────────────────────────
 
