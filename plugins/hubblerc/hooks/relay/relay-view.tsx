@@ -124,6 +124,8 @@ export function callLine(input: unknown, answer?: string, status: RelayStatus | 
       return `relay verdict ${field(call, 'id')}`
     case 'pending':
       return 'relay 기다리는 결정'
+    case 'resume':
+      return `relay paused 풀기 · ${clip(field(call, 'reason'), REASON_CHARS)}`
     case 'list':
       return 'relay run 목록'
     case 'finish':
@@ -245,6 +247,7 @@ function told(lines: readonly string[]): string | undefined {
     if (criteria !== null) parts.push(`기준 ${criteria[1]}/${Number(criteria[1]) + Number(criteria[2]) + Number(criteria[3])}`)
     if (findings !== null) parts.push(`지적 high ${findings[1]}, medium ${findings[2]}`)
     if (commit !== undefined) parts.push(`커밋 ${commit}`)
+    if (lines.some(line => line.startsWith('paused: '))) parts.push('paused')
 
     return parts.join(' · ')
   }
@@ -255,6 +258,7 @@ function told(lines: readonly string[]): string | undefined {
     return `${match[1]}개: ${ids.join(', ')}`
   }
   if (head.startsWith('사용자 답을 기다리는 결정(asked·on hold)이 없습니다')) return '없음'
+  if ((match = /^paused를 풀었습니다: verdict (V\d+) /.exec(head))) return `풀림 · ${match[1]}`
 
   if ((match = /^진행 중인 run (\d+)개:/.exec(head))) return `진행 중 ${match[1]}`
   if (head.startsWith('이 저장소에 진행 중인 run이 없습니다')) return '진행 중 0'

@@ -29,11 +29,14 @@ import {
   notCheckedLine,
   latestRevs,
   localDate,
+  localTime,
   outsideScope,
   parseNumstat,
   effortRan,
   parseReport,
   parseVerdict,
+  PAUSE_MIN_FINDINGS,
+  pauseOf,
   progressText,
   reportFile,
   reportMismatches,
@@ -51,7 +54,7 @@ import {
   withLogRow,
   withTasks,
 } from './relay-format'
-import type { BriefInput, CheckOutcome, Criterion, FileChange, RelayPackage, RelayState, RelayTask, RunnerKind, TaskStatus } from './relay-format'
+import type { BriefInput, CheckOutcome, Criterion, FileChange, Pause, RelayPackage, RelayState, RelayTask, RunnerKind, TaskStatus } from './relay-format'
 import { noteRun, runStatus, setRuns, statusText } from './relay-status'
 import { lightLines, noteLightSpec } from './relay-light'
 import type { RelayRunStatus } from '../../types'
@@ -73,9 +76,10 @@ const RELAY_TOOL_PATTERN = /^mcp__hubblerc__relay$/
 const TOOL_DESCRIPTION =
   'Machine steps of the relay skill (hubblerc:relay): start a run, write task briefs and check their overlap, record or cancel a dispatch, ' +
   'check a worker report, run the done-when commands, build the verifier package, record a verdict, list pending decisions, finish or abandon a run. ' +
+  'A repeated fail with no fewer findings pauses the run until resume. ' +
   'Only for a lead following that skill.'
 
-const ACTIONS = ['start', 'list', 'task', 'spec_text', 'dispatched', 'cancel', 'report', 'check', 'package', 'verdict', 'pending', 'finish', 'abandon'] as const
+const ACTIONS = ['start', 'list', 'task', 'spec_text', 'dispatched', 'cancel', 'report', 'check', 'package', 'verdict', 'pending', 'resume', 'finish', 'abandon'] as const
 
 /** One criterion's command may run this long; one `check` call this long in all. */
 const CHECK_MS = 120_000
@@ -120,7 +124,7 @@ const INPUT_SCHEMA = {
     runner_kind: { type: 'string', enum: ['claude', 'codex'] },
     task: { type: 'string', description: 'dispatched, cancel, report, check: T3 (latest revision) or T3-r2' },
     runner: { type: 'string', description: "dispatched: where it runs and how to reach it again ('orca dispatch:<id>', 'subagent <name|agentId>')" },
-    reason: { type: 'string', description: 'cancel: why the task will not run. abandon: why the run is dropped' },
+    reason: { type: 'string', description: 'cancel: why the task will not run. abandon: why the run is dropped. resume: what the user decided' },
     confirmed_stopped: { type: 'boolean', description: 'cancel: true only once you checked that the running worker has stopped' },
     tasks: { ...strings, description: 'package: tasks to include; absent, every task done' },
   },
@@ -483,6 +487,25 @@ const ABANDONED = (run: string) => `이미 버린 run입니다: ${run}`
 const closedRun = (state: RelayState): string | undefined =>
   state.status === 'finished' ? `이미 끝난 run입니다: ${state.run}` : state.status === 'abandoned' ? ABANDONED(state.run) : undefined
 
+// ── The pause after repeated fails ──────────────────────────────────────────────
+
+/**
+ * When the person last sent this session a prompt of their own (register's `prompt.submit` hook
+ * tells), as the engine's clock had it. In memory only: after a restart the person types again.
+ */
+let humanPromptAt: number | undefined
+
+/** From `prompt.submit`, for a prompt the person typed or sent themselves. Not awaited by the hook. */
+export async function noteHumanPrompt($: EngineInterface): Promise<void> {
+  humanPromptAt = await $.clock.now()
+}
+
+const pausedLine = (pause: Pause): string =>
+  `paused: verdict ${pause.verdict.id}가 연속 fail ${pause.streak}번째이고 지적이 줄지 않았습니다(${pause.previous.id} ${pause.before}건 → ${pause.verdict.id} ${pause.findings}건, ${PAUSE_MIN_FINDINGS}건 이상).`
+const PAUSED_NEXT =
+  '사용자에게 글로 알리고 이 턴을 끝내세요(AskUserQuestion의 답은 세지 않습니다): 떨어진 기준과 지적, verdict별 지적 수, 선택지(같은 방식으로 계속 · 방식 바꾸기 · 범위 줄이기 · abandon)와 추천. 사용자가 답한 뒤 resume { run, reason: 사용자의 결정 }.'
+const humanPromptTime = (): string => (humanPromptAt === undefined ? '없음' : localTime(humanPromptAt))
+
 // ── Actions ──────────────────────────────────────────────
 
 /** What the tool answers a call: text the lead reads, or why it was refused. */
@@ -533,6 +556,8 @@ export async function answerRelayTool($: EngineInterface, input: Record<string, 
         return verdictAction($, root, state, text(input.id))
       case 'pending':
         return pendingAction($, root, state)
+      case 'resume':
+        return resumeAction($, root, state, text(input.reason))
       case 'abandon':
         return abandonAction($, root, state, text(input.reason))
       default:
@@ -590,6 +615,8 @@ async function listAction($: EngineInterface, root: string): Promise<Answer> {
 async function taskAction($: EngineInterface, root: string, state: RelayState, input: Record<string, unknown>): Promise<Answer> {
   const brief = briefFrom(input)
   if (typeof brief === 'string') return { deny: brief }
+  const pause = pauseOf(state.verdicts)
+  if (pause !== undefined) return { deny: [pausedLine(pause), '사용자가 답하기 전에는 새 task를 받지 않습니다.', PAUSED_NEXT].join('\n') }
   const earlier = state.tasks.filter(task => task.id === brief.id)
   // A worker still holds the task: a new revision would free its files while it writes them.
   const holding = earlier.filter(isBusy)
@@ -781,6 +808,8 @@ export async function reserveDispatch($: EngineInterface, root: string, run: str
     if (task === undefined) return { deny: `task가 없습니다: ${name}(${run})` }
     const key = taskKey(task)
     if (task.status !== 'ready') return { deny: `${key}는 ${task.status} 상태라 띄우지 않습니다(ready인 revision만).` }
+    const pause = pauseOf(state.verdicts)
+    if (pause !== undefined) return { deny: [pausedLine(pause), `사용자가 답하기 전에는 ${key}를 띄우지 않습니다.`, PAUSED_NEXT].join('\n') }
     const overlaps = overlapWarnings(state, task)
     if (overlaps.length > 0) return { deny: overlaps.join('\n') }
     const brief = await briefNow($, task)
@@ -1269,8 +1298,12 @@ async function verdictAction($: EngineInterface, root: string, state: RelayState
   const judged = judgeVerdict(verdict, pack)
   if (judged.problems.length > 0) return { deny: [`verdict가 package ${id}의 기준과 맞지 않습니다(${path}):`, ...judged.problems.map(problem => `- ${problem}`)].join('\n') }
   const at = await $.clock.now()
-  state.verdicts = [...state.verdicts.filter(other => other.id !== id), { id, at, commit: verdict.commit, path, result: judged.result, ...(judged.reasons.length === 0 ? {} : { reasons: judged.reasons }) }]
+  state.verdicts = [
+    ...state.verdicts.filter(other => other.id !== id),
+    { id, at, commit: verdict.commit, path, result: judged.result, ...(judged.reasons.length === 0 ? {} : { reasons: judged.reasons }), findings: verdict.findings.length },
+  ]
   await writeState($, root, state)
+  const pause = pauseOf(state.verdicts)
 
   const head = await headSha($, root)
   const count = (result: string) => verdict.criteria.filter(criterion => criterion.result === result).length
@@ -1282,6 +1315,8 @@ async function verdictAction($: EngineInterface, root: string, state: RelayState
     `기준: pass ${count('pass')} · fail ${count('fail')} · unverified ${count('unverified')}${notPassed.length === 0 ? '' : ` (${notPassed.join(', ')})`}`,
     `지적: high ${severity('high')} · medium ${severity('medium')} · low ${severity('low')}`,
     `verdict 파일: ${path}`,
+    // Its own lines, after the ones the one-line view and the usage count read.
+    ...(pause === undefined ? [] : [pausedLine(pause), '사용자가 답하기 전에는 task와 띄우기를 받지 않습니다.', PAUSED_NEXT]),
   ]
   const warnings = [
     head === undefined || !sameCommit(verdict.commit, head) ? `검증한 커밋과 지금 커밋이 다름: verdict는 ${verdict.commit.slice(0, 7)}, 지금 HEAD는 ${head?.slice(0, 7) ?? 'unknown'}` : undefined,
@@ -1303,9 +1338,45 @@ async function pendingAction($: EngineInterface, root: string, state: RelayState
   const rows = await decisions($, root, state)
   if (rows === undefined) return { deny: `progress.md가 없습니다: ${runDir(root, state.run)}/progress.md` }
   const pending = rows.filter(isPending)
-  if (pending.length === 0) return { result: '사용자 답을 기다리는 결정(asked·on hold)이 없습니다.' }
+  const pause = pauseOf(state.verdicts)
+  const paused = pause === undefined ? [] : [decisionLine({ id: pause.verdict.id, decision: `paused: 지적 ${pause.before}건 → ${pause.findings}건, 계속할지와 방식`, by: 'relay', status: 'asked' })]
+  if (pending.length + paused.length === 0) return { result: '사용자 답을 기다리는 결정(asked·on hold)이 없습니다.' }
 
-  return { result: [`사용자 답을 기다리는 결정 ${pending.length}개:`, ...pending.map(decisionLine)].join('\n') }
+  return { result: [`사용자 답을 기다리는 결정 ${pending.length + paused.length}개:`, ...paused, ...pending.map(decisionLine)].join('\n') }
+}
+
+/**
+ * Lets a paused run go on, once the person answered: a prompt of their own must have reached this
+ * session after the verdict that paused it (the model cannot answer for them). The refusal tells
+ * both times, so a hook that never fires shows in what the lead pastes.
+ */
+async function resumeAction($: EngineInterface, root: string, state: RelayState, reason: string): Promise<Answer> {
+  const pause = pauseOf(state.verdicts)
+  const last = state.verdicts.at(-1)
+  if (pause === undefined) return { deny: `paused인 run이 아닙니다: ${state.run}(마지막 verdict ${last?.id ?? '없음'}) · 이 세션의 마지막 사용자 입력 ${humanPromptTime()}` }
+  if (reason === '') return { deny: 'reason이 비었습니다: 사용자가 정한 것을 한 줄로 적으세요.' }
+  if (humanPromptAt === undefined || humanPromptAt <= pause.verdict.at) {
+    return {
+      deny: [
+        `사용자가 직접 보낸 메시지가 paused 뒤에 없어 풀지 않았습니다: paused ${localTime(pause.verdict.at)} · 이 세션의 마지막 사용자 입력 ${humanPromptTime()}`,
+        PAUSED_NEXT,
+      ].join('\n'),
+    }
+  }
+  const at = await $.clock.now()
+  pause.verdict.resumed = { at, reason }
+  const path = progressPath(root, state.run)
+  const progress = await readText($, path)
+  const logged = progress === undefined ? null : withLogRow(progress, at, `paused 풀림(${pause.verdict.id}, 사용자): ${reason}`)
+  if (logged !== null) await $.fs.write(path, logged)
+  await writeState($, root, state, logged ?? progress ?? null)
+
+  return {
+    result: withWarnings(
+      [`paused를 풀었습니다: verdict ${pause.verdict.id} · ${reason}`, 'Decisions 표에 사용자의 결정으로 적으세요(By user).'],
+      [logged === null ? `progress.md의 Log 표가 없어 풀린 기록을 적지 못했습니다: ${path}` : undefined],
+    ),
+  }
 }
 
 async function finishAction($: EngineInterface, root: string, state: RelayState): Promise<Answer> {

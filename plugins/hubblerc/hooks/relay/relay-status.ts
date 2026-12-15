@@ -4,7 +4,7 @@ import type { EngineInterface } from 'claude-code'
 import type { RelayRunStatus, RelayStatus, RelayTaskLine, RelayTaskName } from '../../types'
 import type { Palette, Segment } from '../shared/style'
 import { cellWidth, clipCells } from '../shared/text-width'
-import { decisionRows, isBusy, isPending, latestRevs, sameCommit, taskKey } from './relay-format'
+import { decisionRows, isBusy, isPending, latestRevs, pauseOf, sameCommit, taskKey } from './relay-format'
 import type { RelayState, RelayTask } from './relay-format'
 
 /**
@@ -101,7 +101,8 @@ export function runStatus(state: RelayState, progress: string | undefined, head:
     run: state.run,
     tasks: state.tasks.filter(isShown).map(taskLine),
     ...(earlier.length === 0 ? {} : { earlier }),
-    pending: progress === undefined ? null : decisionRows(progress).filter(isPending).length,
+    // A run paused after repeated fails waits on the person too: one more, so the box and the band show it.
+    pending: progress === undefined ? null : decisionRows(progress).filter(isPending).length + (pauseOf(state.verdicts) === undefined ? 0 : 1),
     verdict: last === undefined ? null : { id: last.id, result: last.result, commit: last.commit, ...(head === undefined ? {} : { head }) },
   }
 }

@@ -26,7 +26,8 @@ import { expireUndo, holdEditFocus, serveTodoTool, startTodos, startTodoTurn } f
 import { judgeTodoEnd, judgeTodoStart, startTodoJudge } from './todo/todo-judge'
 import { gateLaunches, unverifiedLine } from './relay/gate'
 import { noteLightAnswerEnd, noteLightTurnEnd } from './relay/relay-light'
-import { registerRelayTool, serveRelayTool } from './relay/relay'
+import { noteHumanPrompt, registerRelayTool, serveRelayTool } from './relay/relay'
+import { isHumanPrompt } from './relay/relay-format'
 import { registerFindSessionTool, serveFindSessionTool } from './status/find-session'
 import { showRelayLines } from './relay/relay-view'
 import { showToolLines } from './activity/tool-lines'
@@ -182,6 +183,13 @@ export const register: Register = (on, options) => {
     void resendPicture($).catch(() => undefined)
     void noteHere($, true).catch(() => undefined)
     void expireUndo($).catch(() => undefined)
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // relay's pause: only a prompt the person sent themselves lets a paused run go on. Not awaited.
+  on('prompt.submit', ($, e, next) => {
+    if (isHumanPrompt(e.origin.kind)) void noteHumanPrompt($).catch(() => undefined)
 
     return next(e)
   }).catch(($, e, next) => next(e))

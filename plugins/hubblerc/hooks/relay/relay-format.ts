@@ -44,7 +44,18 @@ export type RelayTask = {
 }
 
 /** The result recorded: `fail` when any criterion its package asked for is not a pass, whatever the verdict's own result says. */
-export type RelayVerdict = { id: string; at: number; commit: string; path: string; result: 'pass' | 'fail'; reasons?: string[] }
+export type RelayVerdict = {
+  id: string
+  at: number
+  commit: string
+  path: string
+  result: 'pass' | 'fail'
+  reasons?: string[]
+  /** How many findings the verdict listed, of any severity. Absent on a verdict recorded before the count was kept. */
+  findings?: number
+  /** The user's answer that let the run go on after this verdict paused it (`resume`). */
+  resumed?: { at: number; reason: string }
+}
 
 /** What a package handed the verifier: the tasks by revision, the criteria ids each must be judged on, the HEAD it showed. */
 export type RelayPackage = {
@@ -778,6 +789,33 @@ export function checksText(key: string, head: string, at: number, outcomes: read
 
   return `${parts.join('\n')}\n`
 }
+
+// ── The pause after repeated fails ──────────────────────────────────────────────
+
+/** A fail with fewer findings than this never pauses a run. */
+export const PAUSE_MIN_FINDINGS = 3
+
+export type Pause = { verdict: RelayVerdict; previous: RelayVerdict; findings: number; before: number; streak: number }
+
+/**
+ * Whether the run waits for the user: its last two verdicts are both fail, the last lists three or
+ * more findings and no fewer than the one before, and the user has not answered it (`resumed`).
+ * Read from the verdicts each time, so a newer verdict decides anew and nothing has to be cleared.
+ * A verdict recorded before the count was kept cannot be compared: no pause.
+ */
+export function pauseOf(verdicts: readonly RelayVerdict[]): Pause | undefined {
+  const verdict = verdicts.at(-1)
+  const previous = verdicts.at(-2)
+  if (verdict === undefined || previous === undefined || verdict.result !== 'fail' || previous.result !== 'fail') return undefined
+  if (verdict.findings === undefined || previous.findings === undefined || verdict.resumed !== undefined) return undefined
+  if (verdict.findings < PAUSE_MIN_FINDINGS || verdict.findings < previous.findings) return undefined
+  const firstPass = [...verdicts].reverse().findIndex(other => other.result !== 'fail')
+
+  return { verdict, previous, findings: verdict.findings, before: previous.findings, streak: firstPass < 0 ? verdicts.length : firstPass }
+}
+
+/** Where a human's own prompt comes from (`prompt.submit`'s origin): typed at the terminal, or sent through Remote Control. */
+export const isHumanPrompt = (kind: string): boolean => kind === 'composer' || kind === 'bridge'
 
 // ── The verdict ──────────────────────────────────────────────
 

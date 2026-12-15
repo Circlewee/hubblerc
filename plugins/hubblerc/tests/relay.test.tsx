@@ -2,10 +2,11 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { checkTask, decisionRows, effortRan, globsOverlap, isPending, isTestFile, parseReport, pathMatches, reportMismatches, withoutSections } from '../hooks/relay/relay-format'
-import type { RelayState } from '../hooks/relay/relay-format'
+import { checkTask, decisionRows, effortRan, globsOverlap, isHumanPrompt, isPending, isTestFile, parseReport, pathMatches, pauseOf, reportMismatches, withoutSections } from '../hooks/relay/relay-format'
+import type { RelayState, RelayVerdict } from '../hooks/relay/relay-format'
 import { unverifiedLine } from '../hooks/relay/gate'
 import { registerRelayTool, reserveDispatch } from '../hooks/relay/relay'
+import { runStatus } from '../hooks/relay/relay-status'
 import { callLine, resultView } from '../hooks/relay/relay-view'
 import type { RelayStatus } from '../types'
 import { standInForEngine, start } from './engine'
@@ -34,6 +35,8 @@ type Sim = {
   status: string | null
   /** Whether the run's `git log` of signed commits fails. */
   logFails?: boolean
+  /** What the clock reads. */
+  now: number
 }
 
 /** A small FNV hash: what shasum stands in for when the environment has no digest. */
@@ -46,11 +49,11 @@ function fnv(text: string): string {
 
 /** Stands for the engine beneath the plugin: files in memory, a repository with a few commits, a shell that answers by the command. */
 function standIn(on: On): Sim {
-  const sim: Sim = { files: {}, head: HEAD_1, commits: {}, commands: {}, ran: [], status: '' }
+  const sim: Sim = { files: {}, head: HEAD_1, commits: {}, commands: {}, ran: [], status: '', now: NOON }
   const isDir = (path: string) => Object.keys(sim.files).some(file => file.startsWith(`${path}/`))
   on('session.id', () => ({ value: 'lead-session-1234' }))
   on('session.cwd', () => ({ value: ROOT }))
-  on('clock.now', () => ({ value: NOON }))
+  on('clock.now', () => ({ value: sim.now }))
   on('fs.exists', (_, e) => ({ value: sim.files[e.path] !== undefined || isDir(e.path) }))
   on('fs.read', (_, e) => (sim.files[e.path] === undefined ? { deny: 'ENOENT' } : { value: sim.files[e.path] as never }))
   on('fs.write', (_, e) => {
@@ -121,7 +124,7 @@ function engineOver(sim: Sim) {
   const isDir = (path: string) => Object.keys(sim.files).some(file => file.startsWith(`${path}/`))
 
   return {
-    clock: { now: async () => NOON },
+    clock: { now: async () => sim.now },
     session: { id: async () => 'lead-session-1234' },
     fs: {
       exists: async (path: string) => sim.files[path] !== undefined || isDir(path),
@@ -1625,4 +1628,121 @@ test('the section is in every brief, light ones too, and reaches the verifier wi
   const pack = sim.files[`${DIR}/reviews/V1-package.md`] ?? ''
   expect(pack).toContain('not run on Linux')
   expect(pack).toContain("Each report's Not checked and risks lines name what its worker did not check")
+})
+
+// ── The pause after repeated fails ──────────────────────────────────────────────
+
+const judged = (id: string, result: 'pass' | 'fail', findings?: number, resumed?: RelayVerdict['resumed']): RelayVerdict => ({
+  id,
+  at: 0,
+  commit: '',
+  path: '',
+  result,
+  ...(findings === undefined ? {} : { findings }),
+  ...(resumed === undefined ? {} : { resumed }),
+})
+
+test('a run pauses on a second or later fail in a row with three or more findings and no fewer than before', () => {
+  expect(pauseOf([judged('V1', 'fail', 3), judged('V2', 'fail', 3)])).toMatchObject({ before: 3, findings: 3, streak: 2 })
+  expect(pauseOf([judged('V1', 'fail', 1), judged('V2', 'fail', 4)])).toMatchObject({ before: 1, findings: 4, streak: 2 })
+  expect(pauseOf([judged('V1', 'pass', 0), judged('V2', 'fail', 3), judged('V3', 'fail', 3), judged('V4', 'fail', 5)])).toMatchObject({ before: 3, findings: 5, streak: 3 })
+  // Fewer than before, fewer than three, a first fail, a fail after a pass: the run goes on.
+  expect(pauseOf([judged('V1', 'fail', 3), judged('V2', 'fail', 2)])).toBeUndefined()
+  expect(pauseOf([judged('V1', 'fail', 2), judged('V2', 'fail', 2)])).toBeUndefined()
+  expect(pauseOf([judged('V1', 'fail', 5)])).toBeUndefined()
+  expect(pauseOf([judged('V1', 'pass', 0), judged('V2', 'fail', 5)])).toBeUndefined()
+  expect(pauseOf([judged('V1', 'fail', 4), judged('V2', 'pass', 0), judged('V3', 'fail', 6)])).toBeUndefined()
+  expect(pauseOf([judged('V1', 'fail', 6), judged('V2', 'fail', 6), judged('V3', 'pass', 2)])).toBeUndefined()
+  // Answered by the user, or not comparable (a verdict recorded before the count was kept).
+  expect(pauseOf([judged('V1', 'fail', 3), judged('V2', 'fail', 3, { at: 1, reason: 'go on' })])).toBeUndefined()
+  expect(pauseOf([judged('V1', 'fail'), judged('V2', 'fail', 5)])).toBeUndefined()
+  expect(pauseOf([])).toBeUndefined()
+})
+
+test("only the person's own prompt counts as their answer", () => {
+  expect(['composer', 'bridge'].map(isHumanPrompt)).toEqual([true, true])
+  expect(['sdk', 'task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'plugin', 'unclassified', 'auto-continuation', 'slack-ping'].some(isHumanPrompt)).toBe(false)
+})
+
+/** Packages what is done and records V<n> as a fail listing that many findings. */
+async function failedWith($: Engine, sim: Sim, id: string, findings: number) {
+  expect((await relay($, { action: 'package', run: RUN })).deny).toBeUndefined()
+  const listed = state(sim).packages?.find(pack => pack.id === id)?.files ?? []
+  const found = Array.from({ length: findings }, (_, i) => ({ severity: 'medium', file: 'hooks/relay/relay.ts', line: i + 1, issue: 'x', evidence: 'y' }))
+  sim.files[`${DIR}/reviews/${id}-verdict.json`] = JSON.stringify({ commit: HEAD_1, result: 'fail', model: 'gpt-5.5-codex', criteria: PASSED, findings: found, reviewed_files: listed })
+
+  return relay($, { action: 'verdict', run: RUN, id })
+}
+
+/** A prompt entering the session as the engine raises it, from the person's own Enter or from elsewhere; the hook's note is not awaited, so a few turns of the queue. */
+async function prompted($: Engine, kind: string): Promise<void> {
+  await ($.prompt as unknown as { submit: (e: unknown) => Promise<unknown> }).submit({ origin: { kind }, text: 'go on', wait: false })
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+}
+
+test('a paused run takes no task and no launch until the person answered after the verdict, and pauses again each time', async ($, on) => {
+  const sim = standIn(on)
+  // The engine beneath the hook: the prompt enters as it came.
+  on('prompt.submit', (_, e) => ({ text: e.text }) as never)
+  await doneA($, sim)
+  // A brief made before the pause: ready, not yet launched.
+  expect((await relay($, { ...TASK_A, id: 'B', title: 'Other', edit_scope: ['docs/b.md'], reads: [] })).deny).toBeUndefined()
+
+  const first = (await failedWith($, sim, 'V1', 3)).result ?? ''
+  expect(first).toMatch(/^verdict V1: 기록 fail /)
+  expect(first).not.toContain('paused:')
+  expect(state(sim).verdicts[0]?.findings).toBe(3)
+
+  const second = (await failedWith($, sim, 'V2', 3)).result ?? ''
+  // The lines the one-line view and the usage count read stay as they were; the pause is its own line.
+  expect(second).toMatch(/^verdict V2: 기록 fail /)
+  expect(second).toContain('지적: high 0 · medium 3 · low 0')
+  expect(second).toContain('paused: verdict V2가 연속 fail 2번째이고 지적이 줄지 않았습니다(V1 3건 → V2 3건, 3건 이상).')
+  expect(resultView(second, false)?.line).toContain('paused')
+
+  const task = await relay($, { ...TASK_A, id: 'C', title: 'Fix', edit_scope: ['docs/c.md'], reads: [] })
+  expect(task.deny).toContain('paused: verdict V2')
+  expect(task.deny).toContain('새 task를 받지 않습니다')
+  const launch = await reserveDispatch(engineOver(sim), ROOT, RUN, 'B')
+  expect('deny' in launch ? launch.deny : '').toContain('B-r1를 띄우지 않습니다')
+  expect(state(sim).tasks.find(found => found.id === 'B')?.status).toBe('ready')
+
+  // It waits on the person: listed with the decisions, counted for the box and the band.
+  const pending = (await relay($, { action: 'pending', run: RUN })).result ?? ''
+  expect(pending).toMatch(/^사용자 답을 기다리는 결정 1개:\n- V2 · paused: 지적 3건 → 3건/)
+  expect(runStatus(state(sim), sim.files[`${DIR}/progress.md`], undefined).pending).toBe(1)
+
+  // No prompt from the person, or one from before the verdict: not an answer to it.
+  expect((await relay($, { action: 'resume', run: RUN, reason: '' })).deny).toContain('reason이 비었습니다')
+  expect((await relay($, { action: 'resume', run: RUN, reason: 'go on' })).deny).toContain('paused 뒤에 없어 풀지 않았습니다')
+  sim.now = NOON - 60_000
+  await prompted($, 'composer')
+  sim.now = NOON + 30_000
+  // A worker's report or another session's message after the verdict is not the person.
+  await prompted($, 'peer-send-message')
+  await prompted($, 'task-notification')
+  const early = await relay($, { action: 'resume', run: RUN, reason: 'go on' })
+  expect(early.deny).toContain('paused 뒤에 없어 풀지 않았습니다')
+  expect(early.deny).toContain('AskUserQuestion의 답은 세지 않습니다')
+  expect(state(sim).verdicts.at(-1)?.resumed).toBeUndefined()
+
+  await prompted($, 'composer')
+  sim.now = NOON + 60_000
+  const resumed = (await relay($, { action: 'resume', run: RUN, reason: 'go on, narrower fix' })).result ?? ''
+  expect(resumed).toMatch(/^paused를 풀었습니다: verdict V2 · go on, narrower fix/)
+  expect(resultView(resumed, false)?.line).toBe('풀림 · V2')
+  expect(state(sim).verdicts.at(-1)?.resumed).toEqual({ at: NOON + 60_000, reason: 'go on, narrower fix' })
+  expect(sim.files[`${DIR}/progress.md`]).toContain('paused 풀림(V2, 사용자): go on, narrower fix')
+  expect((await relay($, { action: 'pending', run: RUN })).result).toContain('없습니다')
+  expect(runStatus(state(sim), sim.files[`${DIR}/progress.md`], undefined).pending).toBe(0)
+  expect((await relay($, { ...TASK_A, id: 'C', title: 'Fix', edit_scope: ['docs/c.md'], reads: [] })).deny).toBeUndefined()
+  expect((await relay($, { action: 'resume', run: RUN, reason: 'again' })).deny).toContain('paused인 run이 아닙니다')
+
+  // The next fail that does not go down pauses again; one that goes down does not.
+  expect((await failedWith($, sim, 'V3', 4)).result).toContain('paused: verdict V3가 연속 fail 3번째')
+  expect((await failedWith($, sim, 'V4', 3)).result).not.toContain('paused:')
+})
+
+test('the one-line view names a resume', () => {
+  expect(callLine({ action: 'resume', run: RUN, reason: 'go on' })).toBe('relay paused 풀기 · go on')
 })

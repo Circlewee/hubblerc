@@ -47,6 +47,7 @@ sequenceDiagram
     L->>V: package를 넘김(codex exec 먼저)
     V-->>L: 기준별 verdict 파일
     L->>T: verdict (verdict 기록)
+    Note over T: 연속 fail에서 지적이 3건 이상이고 줄지 않으면 paused:<br/>사용자가 직접 답한 뒤 resume 전까지 task·띄우기 거절
     L->>T: finish
     Note over T: gate 2: 도는 작업, 커밋 안 된 변경,<br/>verdict 없음·실패, verdict 뒤 바뀐 커밋이 있으면 거절
     L->>U: 작업별 결과·증거, 리드가 정한 것, 아직 묻는 것
