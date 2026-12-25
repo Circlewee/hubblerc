@@ -1,6 +1,7 @@
 import type { EngineInterface, On, ResolveInput, ToolGroupCall } from 'claude-code'
 
 import { changedLines } from './activity'
+import { adviceLine } from '../advice/advice'
 import { isRecord, text } from '../shared/values'
 import { COLORS } from '../shared/style'
 import { bashPurpose } from './bash-purpose'
@@ -94,6 +95,7 @@ export function readNames(calls: readonly ToolGroupCall[]): string {
  * The conversation's tool rows, made to say more:
  * - a folded run (`Read 3 files, ran 1 shell command`) names the files it read and what each Bash
  *   call was for, and once it is done, says its counts in Korean
+ * - advice asked in a run (advice.ts) has a line of its own: which model, on what question
  * - an edit's diff folds to one line of lines added and removed; ctrl+o shows it whole
  */
 export function showToolLines(on: On): void {
@@ -108,11 +110,16 @@ export function showToolLines(on: On): void {
 
       return purpose === undefined ? [] : [{ purpose, isErrored: call.isErrored }]
     })
+    const advice = calls.flatMap(call => {
+      const line = adviceLine(call)
+
+      return line === undefined ? [] : [{ line, isErrored: call.isErrored }]
+    })
     // While the run is live the engine's line animates and names the task at hand: it stays. Done,
     // and holding nothing but calls (no recalled memory, hook or failure the line would tell of),
     // the line is said in Korean, as the engine lays it: a row of air above, two cells in, dim.
     const korean = !e.props.isActive && e.props.isCallsOnly === true ? groupLine(calls) : ''
-    if (names === '' && purposes.length === 0 && korean === '') return next(e)
+    if (names === '' && purposes.length === 0 && advice.length === 0 && korean === '') return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
     const head =
@@ -147,6 +154,13 @@ export function showToolLines(on: On): void {
             <Text dimColor>↳ 외 {hidden}개</Text>
           </Box>
         )}
+        {advice.map(({ line, isErrored }) => (
+          <Box paddingLeft={2}>
+            <Text dimColor>↳ </Text>
+            <Text wrap="truncate-end">{line}</Text>
+            {isErrored && <Text dimColor> · 실패</Text>}
+          </Box>
+        ))}
       </Box>
     )
   })

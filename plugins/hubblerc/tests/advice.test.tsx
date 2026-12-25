@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { CALLS_PER_SESSION, failureText, readCalls } from '../hooks/advice/advice'
+import { adviceLine, CALLS_PER_SESSION, failureText, readAdviser, readCalls } from '../hooks/advice/advice'
 import { standInForEngine as engineStandIn, start } from './engine'
 
 const COMMAND = { command: 'advice', origin: { kind: 'composer' as const }, presentation: { isFullscreen: true, columns: 200 } }
@@ -91,7 +91,7 @@ test('a failed request says why and to go on without advice', async ($, on) => {
 })
 
 test('the reasons without text, and a store of another shape', () => {
-  expect(failureText({ isAnswered: false, reason: 'empty-reply' } as never)).toBe('답이 비어 있음')
+  expect(failureText({ isAnswered: false, reason: 'empty-reply' } as never)).toContain('답이 비어 있음')
   expect(failureText({ isAnswered: false, reason: 'aborted' } as never)).toBe('시간 초과 또는 중단')
   expect(readCalls(undefined)).toEqual([])
   expect(readCalls({ a: 2, b: 'x' })).toEqual([['a', 2]])
@@ -101,12 +101,12 @@ test('/advice names the model at once, the tool with it; off stops the calls; a 
   const standIn = standInForEngine(on)
   await start($)
 
-  expect(await advice($, ' Opus ')).toBe('조언 모델: opus (다음 질문부터)')
+  expect(await advice($, ' Opus ')).toBe('조언 모델: opus · effort 기본값 (다음 질문부터)')
   expect(standIn.tools.filter(tool => tool.name === 'get_advice').length).toBe(1)
-  expect(await advice($, 'claude-fable-5-2')).toBe('조언 모델: claude-fable-5-2')
+  expect(await advice($, 'claude-fable-5-2')).toBe('조언 모델: claude-fable-5-2 · effort 기본값')
   await ask($)
   expect(standIn.completions[0]?.model).toBe('claude-fable-5-2')
-  expect(await advice($, 'opsu')).toContain('조언 모델: claude-fable-5-2 (바꾸지 않음)')
+  expect(await advice($, 'opsu')).toContain('조언 모델: claude-fable-5-2 · effort 기본값 (바꾸지 않음)')
 
   expect(await advice($, 'off')).toBe('조언 모델: 꺼짐')
   expect((await ask($)).deny).toContain('꺼져 있습니다')
@@ -124,17 +124,59 @@ test('a new session keeps the model named before', async ($, on) => {
   expect((await ask($)).result).toContain('(sonnet ·')
 })
 
-test('/advice alone asks which model; closed, it changes nothing', async ($, on) => {
-  let label: string | null = 'fable'
+test('/advice alone asks the model and then its effort; either closed, it changes nothing', async ($, on) => {
+  let labels: (string | null)[] = ['fable', '기본값']
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
-    const question = e.questions[0]?.question ?? ''
+    const label = labels.shift() ?? null
 
-    return label === null ? { deny: 'dismissed' } : { result: { questions: e.questions, answers: { [question]: label } } as never }
+    return label === null ? { deny: 'dismissed' } : { result: { questions: e.questions, answers: { [e.questions[0]?.question ?? '']: label } } as never }
   })
   standInForEngine(on)
   await start($)
 
-  expect(await advice($, '')).toBe('조언 모델: fable (다음 질문부터)')
-  label = null
-  expect(await advice($, '')).toContain('조언 모델: fable (바꾸지 않음)')
+  expect(await advice($, '')).toBe('조언 모델: fable · effort 기본값 (다음 질문부터)')
+  labels = ['opus', 'high']
+  expect(await advice($, '')).toBe('조언 모델: opus · effort high')
+  labels = ['sonnet', null]
+  expect(await advice($, '')).toContain('조언 모델: opus · effort high (바꾸지 않음)')
+  labels = [null]
+  expect(await advice($, '')).toContain('조언 모델: opus · effort high (바꾸지 않음)')
+  labels = ['off']
+  expect(await advice($, '')).toBe('조언 모델: 꺼짐')
+})
+
+test('an effort named is sent and shown; none named, none is sent; naming the model alone goes back to its default', async ($, on) => {
+  const standIn = standInForEngine(on)
+  await start($)
+
+  expect(await advice($, 'opus HIGH')).toBe('조언 모델: opus · effort high (다음 질문부터)')
+  expect((await ask($)).result).toContain('(opus high · 입력')
+  expect(standIn.completions[0]).toMatchObject({ model: 'opus', effort: 'high' })
+  expect(await advice($, 'opus hihg')).toContain('(바꾸지 않음)')
+  expect(await advice($, 'opus')).toBe('조언 모델: opus · effort 기본값')
+  await ask($)
+  expect((standIn.completions[1] as { effort?: string }).effort).toBeUndefined()
+
+  expect(readAdviser('high')).toBeUndefined()
+  expect(readAdviser('opus high now')).toBeUndefined()
+})
+
+test('a folded run names who advised on what: while it runs, once answered, and when it failed', async ($, on) => {
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>engine row</Text>
+  })
+  const call = { tool: 'mcp__hubblerc__get_advice', input: { question: 'A or\nB?', context: 'c' }, isRunning: false, isErrored: false, isInterrupted: false, output: 'Take B.\n\n(opus high · 입력 120 · 출력 1 토큰 · 이 세션 1/10번째)' }
+  expect(adviceLine(call)).toBe('조언 opus high: A or B?')
+  expect(adviceLine({ ...call, output: [{ type: 'text', text: call.output }] })).toBe('조언 opus high: A or B?')
+  expect(adviceLine({ ...call, isRunning: true, output: undefined })).toBe('조언 구하는 중: A or B?')
+  expect(adviceLine({ ...call, tool: 'mcp__hubblerc__relay' })).toBeUndefined()
+
+  const failed = { ...call, isErrored: true, output: '조언을 받지 못했습니다(opus: 답이 비어 있음).' }
+  const ui = await $.ui.mount({ plugin: 'hubblerc', component: 'ToolGroup', surface: 'terminal', requestId: 'group-1', props: { calls: [call, failed], isActive: false, isExpanded: false, isCallsOnly: true } })
+  expect((await ui.find({ type: 'Text', text: /조언 opus high/ }))?.text).toBe('조언 opus high: A or B?')
+  expect(await ui.find({ type: 'Text', text: /^조언: A or B\?$/ })).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: / · 실패/ }))?.text).toBe(' · 실패')
+  await ui.unmount()
 })

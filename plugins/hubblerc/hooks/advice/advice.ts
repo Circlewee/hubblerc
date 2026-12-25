@@ -1,5 +1,8 @@
-import type { EngineInterface, ModelCompleteResult, On } from 'claude-code'
+import type { EngineInterface, ModelCompleteResult, On, ToolGroupCall } from 'claude-code'
 
+import type { EffortLevel } from '../../types'
+import { EFFORT_LEVELS, isEffortLevel } from '../effort/levels'
+import { outputText } from '../relay/relay-view'
 import { isRecord, text } from '../shared/values'
 
 /**
@@ -31,24 +34,40 @@ const SYSTEM = `You advise an engineer's coding agent in the middle of its work.
 Lead with your recommendation, then the reasons that decide it and the main way it could go wrong. If the framing itself is mistaken, say so first.
 Do not fill gaps with guesses: name what is missing and how it would change your advice. Do not rewrite the work. Keep it short. Answer in the language of the question.`
 
+/** Holds `opus`, or `opus high` where an effort was named too. */
 const MODEL_KEY = 'adviceModel'
 const ALIASES = ['opus', 'fable', 'sonnet', 'haiku']
 const OFF = 'off'
+const DEFAULT_EFFORT = '기본값'
 
-/** The model named with `/advice`, kept in the store: every session's, new ones too. '' for none. */
-async function currentModel($: EngineInterface): Promise<string> {
-  return text(await $.store.get(MODEL_KEY).catch(() => undefined)) ?? ''
+/** The adviser: its model and, when the person named one, its effort (absent: the model's own default). */
+export type Adviser = { model: string; effort?: EffortLevel }
+
+/** `opus` or `opus high`, as typed after `/advice` and as stored; undefined for anything else. */
+export function readAdviser(value: string): Adviser | undefined {
+  const [model = '', effort, ...rest] = value.trim().toLowerCase().split(/\s+/)
+  if (rest.length > 0 || (!ALIASES.includes(model) && !/^claude-[\w.-]+$/.test(model))) return undefined
+  if (effort === undefined) return { model }
+
+  return isEffortLevel(effort) ? { model, effort } : undefined
+}
+
+const adviserName = ({ model, effort }: Adviser): string => (effort === undefined ? model : `${model} ${effort}`)
+
+/** The adviser named with `/advice`, kept in the store: every session's, new ones too. */
+async function currentAdviser($: EngineInterface): Promise<Adviser | undefined> {
+  return readAdviser(text(await $.store.get(MODEL_KEY).catch(() => undefined)) ?? '')
 }
 
 /** At session.start: `/advice`, and the tool where a model is named. */
 export async function registerAdvice($: EngineInterface): Promise<void> {
   await $.command.register({
     name: 'advice',
-    description: 'Claude가 조언을 구할 모델 지정. 모델 없이 실행하면 고르는 창, off로 끄기 (hubblerc)',
-    argumentHint: '[opus | fable | sonnet | haiku | 모델 id | off]',
+    description: 'Claude가 조언을 구할 모델과 effort 지정(effort를 빼면 모델 기본값). 모델 없이 실행하면 고르는 창, off로 끄기 (hubblerc)',
+    argumentHint: '[opus | fable | sonnet | haiku | 모델 id] [low | medium | high | xhigh | max] | off',
     immediate: true,
   })
-  if ((await currentModel($)) !== '') await registerTool($)
+  if ((await currentAdviser($)) !== undefined) await registerTool($)
 }
 
 /** The tool, listed with the rest so that Claude calls it unasked. */
@@ -68,32 +87,49 @@ async function registerTool($: EngineInterface): Promise<void> {
   })
 }
 
-function stateText(model: string): string {
-  return model === '' ? '조언 모델: 꺼짐' : `조언 모델: ${model}`
+function stateText(adviser: Adviser | undefined): string {
+  return adviser === undefined ? '조언 모델: 꺼짐' : `조언 모델: ${adviser.model} · effort ${adviser.effort ?? DEFAULT_EFFORT}`
 }
 
-/** `/advice [model | off]`: names the model, or turns the advice off; with nothing, asks which. */
+/** Asks for the model, then its effort; '' when the person closes either, or where there is no one to ask (`-p`). */
+async function askAdviser($: EngineInterface, before: Adviser | undefined): Promise<string> {
+  const model = (await $.ui.ask(`Claude가 조언을 구할 모델은? (지금: ${before === undefined ? '꺼짐' : adviserName(before)})`, { header: '조언 모델', options: ['opus', 'fable', 'sonnet', OFF] }).catch(() => '')).trim()
+  // Typed by hand it may be off, a name that is none, or hold the effort already.
+  if (model === '' || readAdviser(model)?.effort !== undefined || readAdviser(model) === undefined) return model
+  const effort = (await $.ui.ask(`${model}의 effort는? (low·max는 직접 입력)`, { header: 'effort', options: [DEFAULT_EFFORT, 'medium', 'high', 'xhigh'] }).catch(() => '')).trim()
+  if (effort === '') return ''
+
+  return effort === DEFAULT_EFFORT ? model : `${model} ${effort}`
+}
+
+/** `/advice [model [effort] | off]`: names the adviser, or turns the advice off; with nothing, asks which. */
 export async function runAdviceCommand($: EngineInterface, args: string): Promise<string> {
-  const before = await currentModel($)
-  let picked = args.trim()
-  if (picked === '') {
-    // Rejects when the person closes it, and where there is no one to ask (`-p`).
-    const answer = await $.ui.ask(`Claude가 조언을 구할 모델은? (지금: ${before === '' ? '꺼짐' : before})`, { header: '조언 모델', options: ['opus', 'fable', 'sonnet', OFF] }).catch(() => '')
-    picked = answer.trim()
-    if (picked === '') return `${stateText(before)} (바꾸지 않음). 바로 지정하려면 /advice <모델 | off>`
-  }
-  picked = picked.toLowerCase()
-  if (picked === OFF) {
+  const before = await currentAdviser($)
+  const picked = args.trim() === '' ? await askAdviser($, before) : args.trim()
+  if (picked === '') return `${stateText(before)} (바꾸지 않음). 바로 지정하려면 /advice <모델> [effort], 끄려면 /advice off`
+  if (picked.toLowerCase() === OFF) {
     await $.store.delete(MODEL_KEY)
 
-    return stateText('')
+    return stateText(undefined)
   }
-  if (!ALIASES.includes(picked) && !/^claude-[\w.-]+$/.test(picked)) return `${picked}: 모르는 모델입니다. ${ALIASES.join(' · ')}나 claude-로 시작하는 모델 id를 주세요. ${stateText(before)} (바꾸지 않음)`
-  await $.store.set(MODEL_KEY, picked)
+  const adviser = readAdviser(picked)
+  if (adviser === undefined) return `${picked}: 알 수 없습니다. 모델은 ${ALIASES.join(' · ')}나 claude-로 시작하는 id, effort는 ${EFFORT_LEVELS.join(' · ')}입니다. ${stateText(before)} (바꾸지 않음)`
+  await $.store.set(MODEL_KEY, adviserName(adviser))
   // Registered again, it is replaced by the same; a session that began with none gets it from the next question.
-  if (before === '') await registerTool($)
+  if (before === undefined) await registerTool($)
 
-  return `${stateText(picked)}${before === '' ? ' (다음 질문부터)' : ''}`
+  return `${stateText(adviser)}${before === undefined ? ' (다음 질문부터)' : ''}`
+}
+
+/** A get_advice call in a folded run, as the line under it: `조언 opus high: <질문>`; undefined for another tool's. */
+export function adviceLine(call: ToolGroupCall): string | undefined {
+  if (!TOOL_PATTERN.test(call.tool)) return undefined
+  const question = (isRecord(call.input) ? (text(call.input.question) ?? '') : '').replace(/\s+/g, ' ').trim()
+  if (call.isRunning) return `조언 구하는 중: ${question}`
+  // Who answered is read off the result's last line: the adviser may have changed since.
+  const who = /\(([^()·]+) · 입력 \d+ · 출력 \d+ 토큰 · [^()]*\)\s*$/.exec(outputText(call.output) ?? '')?.[1]
+
+  return `조언${who === undefined ? '' : ` ${who}`}: ${question}`
 }
 
 export function answerAdviceCommand(on: On): void {
@@ -135,7 +171,7 @@ function takeCall($: EngineInterface): Promise<number | undefined> {
 /** Why there is no advice, for a reply without text. */
 export function failureText(reply: Extract<ModelCompleteResult, { isAnswered: false }>): string {
   if (reply.reason === 'api-error') return `API 오류 ${reply.status ?? ''} ${reply.error}`.replace(/ +/g, ' ')
-  if (reply.reason === 'empty-reply') return '답이 비어 있음'
+  if (reply.reason === 'empty-reply') return '답이 비어 있음(effort가 높으면 생각에 토큰을 다 썼을 수 있음)'
 
   return '시간 초과 또는 중단'
 }
@@ -146,21 +182,21 @@ export function serveAdviceTool(on: On): void {
     const question = text(input.question)
     const context = text(input.context)
     if (question === undefined || context === undefined) return { deny: 'get_advice needs question and context: the adviser sees nothing else.' }
-    const model = await currentModel($)
-    if (model === '') return { deny: '조언이 꺼져 있습니다(/advice로 모델 지정). 조언 없이 진행하세요.' }
+    const adviser = await currentAdviser($)
+    if (adviser === undefined) return { deny: '조언이 꺼져 있습니다(/advice로 모델 지정). 조언 없이 진행하세요.' }
     const call = await takeCall($)
     if (call === undefined) return { deny: `이 세션의 조언 ${CALLS_PER_SESSION}번을 다 썼습니다. 조언 없이 진행하세요.` }
 
     const reply = await $.model.complete({
-      model,
+      ...adviser,
       system: SYSTEM,
       prompt: `<question>\n${question}\n</question>\n\n<context>\n${context}\n</context>`,
       maxTokens: MAX_TOKENS,
       timeoutMs: TIMEOUT_MS,
     })
-    if (!reply.isAnswered) return { deny: `조언을 받지 못했습니다(${model}: ${failureText(reply)}). 조언 없이 진행하세요.` }
+    if (!reply.isAnswered) return { deny: `조언을 받지 못했습니다(${adviserName(adviser)}: ${failureText(reply)}). 조언 없이 진행하세요.` }
     const { input_tokens: sent, output_tokens: received } = reply.usage
 
-    return { result: `${reply.text}\n\n(${model} · 입력 ${sent} · 출력 ${received} 토큰 · 이 세션 ${call}/${CALLS_PER_SESSION}번째)` }
+    return { result: `${reply.text}\n\n(${adviserName(adviser)} · 입력 ${sent} · 출력 ${received} 토큰 · 이 세션 ${call}/${CALLS_PER_SESSION}번째)` }
   }).catch(($, e, next) => ({ deny: `조언을 받지 못했습니다(${next.error.message}). 조언 없이 진행하세요.` }))
 }
