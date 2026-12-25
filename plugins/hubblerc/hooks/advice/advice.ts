@@ -32,7 +32,7 @@ const CALLS_KEY = 'adviceCalls'
 const SESSIONS_KEPT = 50
 
 const TOOL_DESCRIPTION = `Asks another model, the one the user chose, for a short piece of advice. It sees only the question and context you pass: not this conversation, not the files, and it has no tools. So put in everything the advice depends on: the goal, the constraints the user stated, what you found (quote the code or output that matters), what you tried, and the options you weigh.
-Call it before committing to an approach that is costly to change, when the same problem has beaten you twice, or before calling a large piece of work done; also whenever the user asks for advice or a second opinion. Not for small or routine steps, or for what a file read or a test settles. At most ${CALLS_PER_SESSION} calls a session.
+Call it before committing to an approach that is costly to change, when the same problem has beaten you twice, or before calling a large piece of work done; also whenever the user asks for advice or a second opinion. Not for small or routine steps, or for what a file read or a test settles. At most ${CALLS_PER_SESSION} calls a session. Main conversation only: a subagent's call is refused.
 Weigh the advice against what you verified yourself: where they conflict, say so. Never pass secrets or personal data.`
 
 const SYSTEM = `You advise an engineer's coding agent in the middle of its work. You see only the question and context below: no conversation, no files, no tools.
@@ -188,6 +188,8 @@ export function failureText(reply: Extract<ModelCompleteResult, { isAnswered: fa
 
 export function serveAdviceTool(on: On): void {
   on('tool.call', { tool: TOOL_PATTERN }, async ($, e) => {
+    // The person's choice (2026-12-25): subagents would share the session's calls and could take them all at once.
+    if (e.agentId !== undefined) return { deny: 'get_advice is for the main conversation only. Go on without it, and tell the main agent what you would have asked.' }
     const input = e as unknown as Record<string, unknown>
     const question = text(input.question)
     const context = text(input.context)

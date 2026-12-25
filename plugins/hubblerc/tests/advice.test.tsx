@@ -213,3 +213,13 @@ test('signed in with an API key, or with nothing the engine holds, no model is a
   standIn.signIn = 'bearer'
   expect((await ask($)).result).toContain('1/10번째')
 })
+
+test("a subagent's call is refused: no model is asked and none of the session's calls is taken", async ($, on) => {
+  const standIn = standInForEngine(on)
+  await start($)
+  await advice($, 'opus')
+
+  expect((await ask($, { ...ASK, agentId: 'sub-1' })).deny).toContain('main conversation only')
+  expect(standIn.completions.length).toBe(0)
+  expect((await ask($)).result).toContain('1/10번째')
+})
