@@ -4,6 +4,7 @@ import type { EffortLevel } from '../../types'
 import { EFFORT_LEVELS, isEffortLevel } from '../effort/levels'
 import { outputText } from '../relay/relay-view'
 import { isRecord, text } from '../shared/values'
+import { configDir } from '../status/find-session'
 
 /**
  * The model's tool `get_advice`: one completion of the model the person named (`/advice`) over
@@ -43,25 +44,72 @@ const SYSTEM = `You advise an engineer's coding agent in the middle of its work.
 Lead with your recommendation, then the reasons that decide it and the main way it could go wrong. If the framing itself is mistaken, say so first.
 Do not fill gaps with guesses: name what is missing and how it would change your advice. Do not rewrite the work. Keep it short. Answer in the language of the question.`
 
-/** Holds `opus`, or `opus high` where an effort was named too. */
+/** Holds `claude-opus-5-6` or an alias (`opus`), an effort after it where one was named too. */
 const MODEL_KEY = 'adviceModel'
 const ALIASES = ['opus', 'fable', 'sonnet', 'haiku']
-const OFF = 'off'
+/** The aliases the picker offers, in the order the engine's own advisor picker had them. */
+const OFFERED = ['fable', 'opus', 'sonnet']
+const OFF = '끄기'
 const DEFAULT_EFFORT = '기본값'
 
-/** The adviser: its model and, when the person named one, its effort (absent: the model's own default). */
+/** The adviser: its model (an id, or an alias, which follows Claude Code's default version) and, when the person named one, its effort (absent: the model's own default). */
 export type Adviser = { model: string; effort?: EffortLevel }
 
-/** `opus` or `opus high`, as typed after `/advice` and as stored; undefined for anything else. */
+const ADVISER = new RegExp(`^(?:(${ALIASES.join('|')})(?: (\\d+)(?:\\.(\\d+))?)?|(claude-[\\w.-]+))(?: ([a-z]+))?$`)
+
+/** `opus`, `opus 5.6`, `claude-opus-5-6`, each with an effort after it or none, as typed after `/advice` and as stored; undefined for anything else. */
 export function readAdviser(value: string): Adviser | undefined {
-  const [model = '', effort, ...rest] = value.trim().toLowerCase().split(/\s+/)
-  if (rest.length > 0 || (!ALIASES.includes(model) && !/^claude-[\w.-]+$/.test(model))) return undefined
+  const found = ADVISER.exec(value.trim().toLowerCase().replace(/\s+/g, ' '))
+  if (found === null) return undefined
+  const [, alias = '', major, minor, id, effort] = found
+  const model = id ?? (major === undefined ? alias : `claude-${alias}-${major}${minor === undefined ? '' : `-${minor}`}`)
   if (effort === undefined) return { model }
 
   return isEffortLevel(effort) ? { model, effort } : undefined
 }
 
-const adviserName = ({ model, effort }: Adviser): string => (effort === undefined ? model : `${model} ${effort}`)
+/** `claude-opus-5-6` as people say it, `Opus 5.6`; an alias or an id of another shape as it is. */
+export function modelName(model: string): string {
+  const [, family, major, minor] = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$/.exec(model) ?? []
+  if (family === undefined) return model
+
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}${minor === undefined ? '' : `.${minor}`}`
+}
+
+const adviserName = ({ model, effort }: Adviser): string => (effort === undefined ? modelName(model) : `${modelName(model)} ${effort}`)
+
+/**
+ * The version each alias stands for now (`opus` → `claude-opus-5-6`), out of a model catalog as
+ * Claude Code keeps it for itself. The file's shape is not documented: what does not fit is left out.
+ */
+export function aliasTargets(raw: string): Record<string, string> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return {}
+  }
+  const inside = (value: unknown, key: string) => (isRecord(value) ? value[key] : undefined)
+  const targets = inside(inside(inside(parsed, 'catalog'), 'config'), 'provider_alias_targets')
+
+  return Object.fromEntries(
+    OFFERED.flatMap(alias => {
+      const id = text(inside(inside(targets, alias), 'default'))
+
+      return id !== undefined && modelName(id) !== id ? [[alias, id]] : []
+    }),
+  )
+}
+
+/** What the picker offers: each model by its version now, read as it opens from the newest catalog (`<config>/cache/model-catalog/*-cc.json`); by its alias where none can be read. */
+async function offeredModels($: EngineInterface): Promise<string[]> {
+  const folder = `${await configDir($)}/cache/model-catalog`
+  const files = (await $.fs.list(folder)).filter(entry => entry.kind === 'file' && entry.name.endsWith('-cc.json')).sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const raw = files[0] === undefined ? undefined : await $.fs.read(`${folder}/${files[0].name}`)
+  const targets = typeof raw === 'string' ? aliasTargets(raw) : {}
+
+  return OFFERED.map(alias => modelName(targets[alias] ?? alias))
+}
 
 /** The adviser named with `/advice`, kept in the store: every session's, new ones too. */
 async function currentAdviser($: EngineInterface): Promise<Adviser | undefined> {
@@ -73,7 +121,7 @@ export async function registerAdvice($: EngineInterface): Promise<void> {
   await $.command.register({
     name: 'advice',
     description: 'Claude가 조언을 구할 모델과 effort 지정(effort를 빼면 모델 기본값). 모델 없이 실행하면 고르는 창, off로 끄기 (hubblerc)',
-    argumentHint: '[opus | fable | sonnet | haiku | 모델 id] [low | medium | high | xhigh | max] | off',
+    argumentHint: '[opus | fable | sonnet | haiku] [버전] [low | medium | high | xhigh | max] | off',
     immediate: true,
   })
   if ((await currentAdviser($)) !== undefined) await registerTool($)
@@ -97,15 +145,17 @@ async function registerTool($: EngineInterface): Promise<void> {
 }
 
 function stateText(adviser: Adviser | undefined): string {
-  return adviser === undefined ? '조언 모델: 꺼짐' : `조언 모델: ${adviser.model} · effort ${adviser.effort ?? DEFAULT_EFFORT}`
+  return adviser === undefined ? '조언 모델: 꺼짐' : `조언 모델: ${modelName(adviser.model)} · effort ${adviser.effort ?? DEFAULT_EFFORT}`
 }
 
 /** Asks for the model, then its effort; '' when the person closes either, or where there is no one to ask (`-p`). */
 async function askAdviser($: EngineInterface, before: Adviser | undefined): Promise<string> {
-  const model = (await $.ui.ask(`Claude가 조언을 구할 모델은? (지금: ${before === undefined ? '꺼짐' : adviserName(before)})`, { header: '조언 모델', options: ['opus', 'fable', 'sonnet', OFF] }).catch(() => '')).trim()
+  const models = await offeredModels($).catch(() => OFFERED)
+  const model = (await $.ui.ask(`Claude가 조언을 구할 모델은? (지금: ${before === undefined ? '꺼짐' : adviserName(before)})`, { header: '조언 모델', options: [...models, OFF] }).catch(() => '')).trim()
   // Typed by hand it may be off, a name that is none, or hold the effort already.
-  if (model === '' || readAdviser(model)?.effort !== undefined || readAdviser(model) === undefined) return model
-  const effort = (await $.ui.ask(`${model}의 effort는? (low·max는 직접 입력)`, { header: 'effort', options: [DEFAULT_EFFORT, 'medium', 'high', 'xhigh'] }).catch(() => '')).trim()
+  const picked = readAdviser(model)
+  if (picked === undefined || picked.effort !== undefined) return model
+  const effort = (await $.ui.ask(`${adviserName(picked)}의 effort는? (low·max는 직접 입력)`, { header: 'effort', options: [DEFAULT_EFFORT, 'medium', 'high', 'xhigh'] }).catch(() => '')).trim()
   if (effort === '') return ''
 
   return effort === DEFAULT_EFFORT ? model : `${model} ${effort}`
@@ -116,21 +166,21 @@ export async function runAdviceCommand($: EngineInterface, args: string): Promis
   const before = await currentAdviser($)
   const picked = args.trim() === '' ? await askAdviser($, before) : args.trim()
   if (picked === '') return `${stateText(before)} (바꾸지 않음). 바로 지정하려면 /advice <모델> [effort], 끄려면 /advice off`
-  if (picked.toLowerCase() === OFF) {
+  if (picked === OFF || picked.toLowerCase() === 'off') {
     await $.store.delete(MODEL_KEY)
 
     return stateText(undefined)
   }
   const adviser = readAdviser(picked)
-  if (adviser === undefined) return `${picked}: 알 수 없습니다. 모델은 ${ALIASES.join(' · ')}나 claude-로 시작하는 id, effort는 ${EFFORT_LEVELS.join(' · ')}입니다. ${stateText(before)} (바꾸지 않음)`
-  await $.store.set(MODEL_KEY, adviserName(adviser))
+  if (adviser === undefined) return `${picked}: 알 수 없습니다. 모델은 ${ALIASES.join(' · ')}(버전은 opus 5.6처럼)나 claude-로 시작하는 id, effort는 ${EFFORT_LEVELS.join(' · ')}입니다. ${stateText(before)} (바꾸지 않음)`
+  await $.store.set(MODEL_KEY, adviser.effort === undefined ? adviser.model : `${adviser.model} ${adviser.effort}`)
   // Registered again, it is replaced by the same; a session that began with none gets it from the next question.
   if (before === undefined) await registerTool($)
 
   return `${stateText(adviser)}${before === undefined ? ' (다음 질문부터)' : ''}`
 }
 
-/** A get_advice call in a folded run, as the line under it: `조언 opus high: <질문>`; undefined for another tool's. */
+/** A get_advice call in a folded run, as the line under it: `조언 Opus 5.6 high: <질문>`; undefined for another tool's. */
 export function adviceLine(call: ToolGroupCall): string | undefined {
   if (!TOOL_PATTERN.test(call.tool)) return undefined
   const question = (isRecord(call.input) ? (text(call.input.question) ?? '') : '').replace(/\s+/g, ' ').trim()

@@ -1,8 +1,8 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { adviceLine, CALLS_PER_SESSION, failureText, MAX_TOKENS, readAdviser, readCalls } from '../hooks/advice/advice'
+import { adviceLine, aliasTargets, CALLS_PER_SESSION, failureText, MAX_TOKENS, modelName, readAdviser, readCalls } from '../hooks/advice/advice'
 import { standInForEngine as engineStandIn, start } from './engine'
 
 const COMMAND = { command: 'advice', origin: { kind: 'composer' as const }, presentation: { isFullscreen: true, columns: 200 } }
@@ -107,10 +107,10 @@ test('/advice names the model at once, the tool with it; off stops the calls; a 
 
   expect(await advice($, ' Opus ')).toBe('조언 모델: opus · effort 기본값 (다음 질문부터)')
   expect(standIn.tools.filter(tool => tool.name === 'get_advice').length).toBe(1)
-  expect(await advice($, 'claude-fable-5-2')).toBe('조언 모델: claude-fable-5-2 · effort 기본값')
+  expect(await advice($, 'claude-fable-5-2')).toBe('조언 모델: Fable 5.2 · effort 기본값')
   await ask($)
   expect(standIn.completions[0]?.model).toBe('claude-fable-5-2')
-  expect(await advice($, 'opsu')).toContain('조언 모델: claude-fable-5-2 · effort 기본값 (바꾸지 않음)')
+  expect(await advice($, 'opsu')).toContain('조언 모델: Fable 5.2 · effort 기본값 (바꾸지 않음)')
 
   expect(await advice($, 'off')).toBe('조언 모델: 꺼짐')
   expect((await ask($)).deny).toContain('꺼져 있습니다')
@@ -145,7 +145,7 @@ test('/advice alone asks the model and then its effort; either closed, it change
   expect(await advice($, '')).toContain('조언 모델: opus · effort high (바꾸지 않음)')
   labels = [null]
   expect(await advice($, '')).toContain('조언 모델: opus · effort high (바꾸지 않음)')
-  labels = ['off']
+  labels = ['끄기']
   expect(await advice($, '')).toBe('조언 모델: 꺼짐')
 })
 
@@ -222,4 +222,55 @@ test("a subagent's call is refused: no model is asked and none of the session's 
   expect((await ask($, { ...ASK, agentId: 'sub-1' })).deny).toContain('main conversation only')
   expect(standIn.completions.length).toBe(0)
   expect((await ask($)).result).toContain('1/10번째')
+})
+
+test('a version named is the one asked: typed as people say it or as an id, and shown that way; no version, the alias', async ($, on) => {
+  expect(readAdviser('Opus 5.6')).toEqual({ model: 'claude-opus-5-6' })
+  expect(readAdviser('opus  5.6 High')).toEqual({ model: 'claude-opus-5-6', effort: 'high' })
+  expect(readAdviser('fable 5')).toEqual({ model: 'claude-fable-5' })
+  expect(readAdviser('claude-opus-5-6 high')).toEqual({ model: 'claude-opus-5-6', effort: 'high' })
+  expect(readAdviser('opus')).toEqual({ model: 'opus' })
+  expect(readAdviser('opus 5.6 7')).toBeUndefined()
+  expect(modelName('claude-fable-5')).toBe('Fable 5')
+  expect(modelName('claude-haiku-4-5-20251001')).toBe('claude-haiku-4-5-20251001')
+  expect(modelName('opus')).toBe('opus')
+
+  const standIn = standInForEngine(on)
+  await start($)
+  expect(await advice($, 'opus 5.6 high')).toBe('조언 모델: Opus 5.6 · effort high (다음 질문부터)')
+  const { result = '' } = await ask($)
+  expect(standIn.completions[0]).toMatchObject({ model: 'claude-opus-5-6', effort: 'high' })
+  expect(result).toContain('(Opus 5.6 high · 입력')
+  expect(adviceLine({ tool: 'mcp__hubblerc__get_advice', input: ASK, isRunning: false, isErrored: false, isInterrupted: false, output: result })).toBe('조언 Opus 5.6 high: A or B?')
+})
+
+const CATALOG = (opus: string) => JSON.stringify({ catalog: { config: { provider_alias_targets: { fable: { default: 'claude-fable-5-2' }, opus: { default: opus }, sonnet: { default: 'claude-sonnet-5-6' } } } } })
+
+test('the picker offers the versions the newest catalog gives, then 끄기; the one picked is kept by its version', async ($, on) => {
+  const folder = '/home/me/.claude/cache/model-catalog'
+  const file = (name: string, mtimeMs: number) => ({ name, kind: 'file' as const, size: 10, mtimeMs, isLink: false })
+  mock.env(on, { HOME: '/home/me' })
+  on('fs.list', (_, e) => (e.path === folder ? { value: [file('a-cc.json', 1), file('b-cc.json', 2), file('b-cc.badges.json', 3), file('b-ccd.json', 4)] } : { deny: 'no folder' }))
+  on('fs.read', (_, e) => (e.path === `${folder}/b-cc.json` ? { value: CATALOG('claude-opus-5-6') as never } : { deny: 'no file' }))
+  const asked: string[][] = []
+  const labels = ['Opus 5.6', 'high']
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    asked.push((e.questions[0]?.options ?? []).map(option => option.label))
+
+    return { result: { questions: e.questions, answers: { [e.questions[0]?.question ?? '']: labels.shift() ?? '' } } as never }
+  })
+  const standIn = standInForEngine(on)
+  await start($)
+
+  expect(await advice($, '')).toBe('조언 모델: Opus 5.6 · effort high (다음 질문부터)')
+  expect(asked[0]).toEqual(['Fable 5.2', 'Opus 5.6', 'Sonnet 5.6', '끄기'])
+  await ask($)
+  expect(standIn.completions[0]?.model).toBe('claude-opus-5-6')
+})
+
+test('a catalog of another shape gives no versions: the aliases stand', () => {
+  expect(aliasTargets(CATALOG('claude-opus-5-6'))).toEqual({ fable: 'claude-fable-5-2', opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' })
+  expect(aliasTargets(CATALOG('something else'))).toEqual({ fable: 'claude-fable-5-2', sonnet: 'claude-sonnet-5-6' })
+  expect(aliasTargets('{')).toEqual({})
+  expect(aliasTargets('{"catalog":[]}')).toEqual({})
 })

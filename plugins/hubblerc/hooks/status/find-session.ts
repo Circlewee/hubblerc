@@ -83,7 +83,8 @@ export function foundText(found: Found, copied?: string): string {
   return `${head}: 세션 등록 파일과 대화 기록 어디에도 없습니다(다른 기기의 세션이거나 기록이 지워졌을 수 있음).`
 }
 
-async function configDir($: EngineInterface): Promise<string | undefined> {
+/** Claude Code's settings folder: `CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+export async function configDir($: EngineInterface): Promise<string | undefined> {
   const configured = await $.env.get('CLAUDE_CONFIG_DIR')
   if (configured !== undefined && configured !== '') return configured
   const home = await $.env.get('HOME')
