@@ -2,13 +2,13 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { adviceLine, CALLS_PER_SESSION, failureText, readAdviser, readCalls } from '../hooks/advice/advice'
+import { adviceLine, CALLS_PER_SESSION, failureText, MAX_TOKENS, readAdviser, readCalls } from '../hooks/advice/advice'
 import { standInForEngine as engineStandIn, start } from './engine'
 
 const COMMAND = { command: 'advice', origin: { kind: 'composer' as const }, presentation: { isFullscreen: true, columns: 200 } }
 const ASK = { question: 'A or B?', context: 'A is fast. B is safe.' }
 
-/** The engine's stand-in with the plugin's store. */
+/** The engine's stand-in with the plugin's store, signed in with a subscription. */
 function standInForEngine(on: On) {
   const stored: Record<string, unknown> = {}
   on('store.get', (_, e) => ({ value: stored[e.key] }))
@@ -23,7 +23,10 @@ function standInForEngine(on: On) {
     return { value: undefined }
   })
 
-  return engineStandIn(on)
+  const standIn = engineStandIn(on)
+  standIn.signIn = 'bearer'
+
+  return standIn
 }
 
 const ask = async ($: Engine, input: Record<string, unknown> = ASK) =>
@@ -91,7 +94,8 @@ test('a failed request says why and to go on without advice', async ($, on) => {
 })
 
 test('the reasons without text, and a store of another shape', () => {
-  expect(failureText({ isAnswered: false, reason: 'empty-reply' } as never)).toContain('답이 비어 있음')
+  expect(failureText({ isAnswered: false, reason: 'empty-reply', usage: { output_tokens: 40 } } as never)).toBe('답이 비어 있음')
+  expect(failureText({ isAnswered: false, reason: 'empty-reply', usage: { output_tokens: MAX_TOKENS } } as never)).toBe('출력 한도 32,000토큰을 생각에 다 써서 답이 비어 있음')
   expect(failureText({ isAnswered: false, reason: 'aborted' } as never)).toBe('시간 초과 또는 중단')
   expect(readCalls(undefined)).toEqual([])
   expect(readCalls({ a: 2, b: 'x' })).toEqual([['a', 2]])
@@ -179,4 +183,33 @@ test('a folded run names who advised on what: while it runs, once answered, and 
   expect(await ui.find({ type: 'Text', text: /^조언: A or B\?$/ })).toBeDefined()
   expect((await ui.find({ type: 'Text', text: / · 실패/ }))?.text).toBe(' · 실패')
   await ui.unmount()
+})
+
+test('a reply that stopped at the cap says it was cut, and the folded line still names who advised; one below it does not', async ($, on) => {
+  const standIn = standInForEngine(on)
+  standIn.completion = 'Take'
+  standIn.completionTokens = MAX_TOKENS
+  await start($)
+  await advice($, 'fable high')
+
+  const cut = (await ask($)).result ?? ''
+  expect(cut).toBe('Take\n\n(fable high · 입력 120 · 출력 32000 토큰 · 이 세션 1/10번째 · 길이 제한으로 잘림)')
+  expect(standIn.completions[0]).toMatchObject({ maxTokens: 32_000, timeoutMs: 600_000 })
+  expect(adviceLine({ tool: 'mcp__hubblerc__get_advice', input: ASK, isRunning: false, isErrored: false, isInterrupted: false, output: cut })).toBe('조언 fable high: A or B?')
+  standIn.completionTokens = MAX_TOKENS - 1
+  expect((await ask($)).result).not.toContain('잘림')
+})
+
+test('signed in with an API key, or with nothing the engine holds, no model is asked and no call is taken', async ($, on) => {
+  const standIn = standInForEngine(on)
+  await start($)
+  await advice($, 'opus')
+
+  for (const signIn of ['api-key', null] as const) {
+    standIn.signIn = signIn
+    expect((await ask($)).deny).toContain('구독 로그인이 아닌')
+  }
+  expect(standIn.completions.length).toBe(0)
+  standIn.signIn = 'bearer'
+  expect((await ask($)).result).toContain('1/10번째')
 })

@@ -1,4 +1,4 @@
-import type { EngineInterface, ModelCompleteResult, On, ToolGroupCall } from 'claude-code'
+import type { EngineInterface, ModelCompleteResult, ModelUsage, On, ToolGroupCall } from 'claude-code'
 
 import type { EffortLevel } from '../../types'
 import { EFFORT_LEVELS, isEffortLevel } from '../effort/levels'
@@ -9,8 +9,9 @@ import { isRecord, text } from '../shared/values'
  * The model's tool `get_advice`: one completion of the model the person named (`/advice`) over
  * what the call hands it and nothing else: no conversation, no files, no tools. Lighter than a
  * review by a fresh session. It stands in for Claude Code's own advisor, which turns off on
- * 2027-01-05. The request goes through the session's own sign-in (`$.model.complete`), so on a
- * subscription it is the subscription's; likely's API key is never used here.
+ * 2027-01-05. The request goes through the session's own sign-in (`$.model.complete`) and only
+ * where that is a subscription's (the person's choice, 2026-12-25): a session signed in with an API
+ * key is refused, as it would be billed there. likely's API key is never used here.
  */
 
 const TOOL_NAME = 'get_advice'
@@ -18,9 +19,13 @@ const TOOL_PATTERN = /^mcp__hubblerc__get_advice$/
 
 /** Calls one session may make: the bound on what a repeating call spends (the person's choice, 2026-12-25). */
 export const CALLS_PER_SESSION = 10
-/** The reply's cap, its thinking included. */
-const MAX_TOKENS = 16_000
-const TIMEOUT_MS = 5 * 60_000
+/**
+ * The reply's cap, its thinking included. Of 16 Fable replies of the engine's advisor, 4 took more
+ * than 16,000 and the longest 23,512 (counted 2026-12-25); at some 90 tokens a second, 32,000 take
+ * about six minutes. Ten minutes is where a provider ends a request that is not streamed.
+ */
+export const MAX_TOKENS = 32_000
+const TIMEOUT_MS = 10 * 60_000
 
 const CALLS_KEY = 'adviceCalls'
 /** Sessions whose counts the store keeps; the oldest go first. */
@@ -126,8 +131,8 @@ export function adviceLine(call: ToolGroupCall): string | undefined {
   if (!TOOL_PATTERN.test(call.tool)) return undefined
   const question = (isRecord(call.input) ? (text(call.input.question) ?? '') : '').replace(/\s+/g, ' ').trim()
   if (call.isRunning) return `조언 구하는 중: ${question}`
-  // Who answered is read off the result's last line: the adviser may have changed since.
-  const who = /\(([^()·]+) · 입력 \d+ · 출력 \d+ 토큰 · [^()]*\)\s*$/.exec(outputText(call.output) ?? '')?.[1]
+  // Who answered is read off the result's last line: the adviser may have changed since. Its end alone is searched, each redraw doing it again.
+  const who = /\(([^()·]+) · 입력 \d+ · 출력 \d+ 토큰 · [^()]*\)\s*$/.exec((outputText(call.output) ?? '').slice(-200))?.[1]
 
   return `조언${who === undefined ? '' : ` ${who}`}: ${question}`
 }
@@ -168,10 +173,15 @@ function takeCall($: EngineInterface): Promise<number | undefined> {
   return taken
 }
 
+/** Whether the reply stopped at the cap: the engine hands no stop reason, only what was spent. */
+function isCut(usage: ModelUsage): boolean {
+  return usage.output_tokens >= MAX_TOKENS
+}
+
 /** Why there is no advice, for a reply without text. */
 export function failureText(reply: Extract<ModelCompleteResult, { isAnswered: false }>): string {
   if (reply.reason === 'api-error') return `API 오류 ${reply.status ?? ''} ${reply.error}`.replace(/ +/g, ' ')
-  if (reply.reason === 'empty-reply') return '답이 비어 있음(effort가 높으면 생각에 토큰을 다 썼을 수 있음)'
+  if (reply.reason === 'empty-reply') return isCut(reply.usage) ? `출력 한도 ${MAX_TOKENS.toLocaleString('en-US')}토큰을 생각에 다 써서 답이 비어 있음` : '답이 비어 있음'
 
   return '시간 초과 또는 중단'
 }
@@ -184,6 +194,9 @@ export function serveAdviceTool(on: On): void {
     if (question === undefined || context === undefined) return { deny: 'get_advice needs question and context: the adviser sees nothing else.' }
     const adviser = await currentAdviser($)
     if (adviser === undefined) return { deny: '조언이 꺼져 있습니다(/advice로 모델 지정). 조언 없이 진행하세요.' }
+    // No request is made for the handle; its kind alone is read.
+    const auth = await $.session.authorize()
+    if (auth?.kind !== 'bearer') return { deny: '구독 로그인이 아닌 세션이라 조언을 부르지 않습니다(API 키로 과금될 수 있음). 조언 없이 진행하세요.' }
     const call = await takeCall($)
     if (call === undefined) return { deny: `이 세션의 조언 ${CALLS_PER_SESSION}번을 다 썼습니다. 조언 없이 진행하세요.` }
 
@@ -197,6 +210,6 @@ export function serveAdviceTool(on: On): void {
     if (!reply.isAnswered) return { deny: `조언을 받지 못했습니다(${adviserName(adviser)}: ${failureText(reply)}). 조언 없이 진행하세요.` }
     const { input_tokens: sent, output_tokens: received } = reply.usage
 
-    return { result: `${reply.text}\n\n(${adviserName(adviser)} · 입력 ${sent} · 출력 ${received} 토큰 · 이 세션 ${call}/${CALLS_PER_SESSION}번째)` }
+    return { result: `${reply.text}\n\n(${adviserName(adviser)} · 입력 ${sent} · 출력 ${received} 토큰 · 이 세션 ${call}/${CALLS_PER_SESSION}번째${isCut(reply.usage) ? ' · 길이 제한으로 잘림' : ''})` }
   }).catch(($, e, next) => ({ deny: `조언을 받지 못했습니다(${next.error.message}). 조언 없이 진행하세요.` }))
 }
