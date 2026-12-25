@@ -78,8 +78,8 @@ relay  light running 1 done 1 │ 2026-11-19-demo ready 2 · 결정 1
 
 - 규칙: `ask`는 점수가 무너지기 직전의 가장 낮은 레벨. `routine`은 일상 코딩 평가에서 `high`와 약 3점 안인 가장 낮은 레벨. `hard`는 한 단계 더 올려도 비용 2배 이상에 약 3점 미만밖에 못 얻는 레벨. `long`은 `hard` 한 단계 위이되 xhigh를 넘지 않는다(auto는 max를 보내지 않는다).
 - Opus 5.6(2026-12-25): low부터 xhigh까지 점수가 거의 평평하다. FrontierCode 2.0은 다섯 단계가 55.7~57.6%(최고는 xhigh), CursorBench 4.1은 max를 뺀 네 단계가 58.6~61.0% [확인: 시스템 카드 8.4·8.7절 본문], Artificial Analysis 지수 v5.1은 59·59·61·62·65 [확인: 모델 페이지].
-  - `ask` low와 `long` xhigh는 규칙대로다. `routine`은 규칙대로면 low인데 medium으로 했다 [사용자 결정]: 공식 문서와 Anthropic 블로그가 일상 작업에 medium을 권하고, low에서 확인을 건너뛰는지에 대한 자료가 없으며, 비용 차이가 약 1.1배다.
-  - `hard`는 규칙으로 정해지지 않는다(코딩 평가 둘과 지수에서 max 전까지 비용이 2배가 되는 단계가 없음). high로 했다 [사용자 결정]: xhigh는 코딩 평가 둘에서 +1.9점·-0.2점에 비용 1.4~1.7배 [확인: 시스템 카드 차트 좌표에서 읽음], 지수 +1점에 시간 1.5배.
+  - `ask` low와 `long` xhigh는 규칙대로다. `routine`은 규칙대로면 low인데 medium으로 했다 [Claude 제안, 사용자 승인 2026-12-25]. 제안 이유: 공식 문서와 Anthropic 블로그가 일상 작업에 medium을 권하고, low에서 확인을 건너뛰는지에 대한 자료가 없으며, 비용 차이가 약 1.1배다.
+  - `hard`는 규칙으로 정해지지 않는다(코딩 평가 둘과 지수에서 max 전까지 비용이 2배가 되는 단계가 없음). high로 했다 [Claude 제안, 사용자 승인 2026-12-25]. 제안 이유: xhigh는 코딩 평가 둘에서 +1.9점·-0.2점에 비용 1.4~1.7배 [확인: 시스템 카드 차트 좌표에서 읽음], 지수 +1점에 시간 1.5배.
   - 실제 세션 [확인: 2026-12-25, `claude -p` 4턴 1회]: `ask` → low, `hard` → high로 나갔고, effort가 바뀐 직후 캐시 읽기는 98.7%·97.3%(안 바뀐 턴은 99.3%)였다.
 - `long`의 뜻: 아무도 지켜보지 않는 30분 이상의 작업. `high` 위 레벨이 점수를 더 얻은 평가가 그 크기였다.
 - 출처: Anthropic의 effort 스윕(시스템 카드, 출시 글, "Optimizing for cost and intelligence" 페이지, Fable 5.2 프롬프트 안내)과 독립 측정 둘(Artificial Analysis 지수, ARC Prize). 칸마다의 수치는 이전 판과 이 체크아웃의 `reports/Claude 모델 effort별 벤치마크 지표.md`(git 제외)에 있다.

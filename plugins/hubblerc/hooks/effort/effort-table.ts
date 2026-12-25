@@ -33,8 +33,8 @@ export const EFFORT_TABLE: Readonly<Record<string, Readonly<Record<TaskKind, Eff
   // the top on FrontierCode; high +6.6 on Terminal-Bench 4.0 for 1.3 times; xhigh on GDPval-AA 98.6% of max on half the tokens.
   'claude-opus-5-5': { ask: 'medium', routine: 'medium', hard: 'high', long: 'xhigh' },
   // 2026-12-25. Level from low to xhigh: FrontierCode 2.0 55.7 to 57.6, CursorBench 4.1 58.6 to 61.0, AA index v5.1 59, 59, 61, 62.
-  // routine medium (the person's decision; the rule gives low): about 1.1 times low's cost, against checks skipped at low, on which nothing is published.
-  // hard high (the person's decision; the rule does not settle it, no step below max doubling the cost on those sets): xhigh +1.9 and -0.2 on the two coding sets for 1.4 to 1.7 times.
+  // routine medium (proposed so and agreed to by the person; the rule gives low): about 1.1 times low's cost, against checks skipped at low, on which nothing is published.
+  // hard high (proposed so and agreed to by the person; the rule does not settle it, no step below max doubling the cost on those sets): xhigh +1.9 and -0.2 on the two coding sets for 1.4 to 1.7 times.
   'claude-opus-5-6': { ask: 'low', routine: 'medium', hard: 'high', long: 'xhigh' },
   // low holds (AA 54 to 56, HLE 68.4 to 68.6); medium level with high on SWE-bench Pro; high +7.7 on FrontierCode 2.0;
   // xhigh its top there (49.1%, max lower) but level with high on the AA index for 1.6 times: the person chose xhigh for long.
