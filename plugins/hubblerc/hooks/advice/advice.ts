@@ -32,7 +32,11 @@ const CALLS_KEY = 'adviceCalls'
 const SESSIONS_KEPT = 50
 
 const TOOL_DESCRIPTION = `Asks another model, the one the user chose, for a short piece of advice. It sees only the question and context you pass: not this conversation, not the files, and it has no tools. So put in everything the advice depends on: the goal, the constraints the user stated, what you found (quote the code or output that matters), what you tried, and the options you weigh.
-Call it before committing to an approach that is costly to change, when the same problem has beaten you twice, or before calling a large piece of work done; also whenever the user asks for advice or a second opinion. Not for small or routine steps, or for what a file read or a test settles. At most ${CALLS_PER_SESSION} calls a session. Main conversation only: a subagent's call is refused.
+Call it once you have looked at the facts:
+- before committing to an approach, or recommending one to the user, when there are real alternatives and a wrong choice is costly to undo
+- when the same problem has beaten you twice, or you are about to change approach
+- when the user asks you to consult another model
+Not for small or routine steps, what a file read or a test settles, what only the user can decide, or a review of finished work, which it cannot see. At most ${CALLS_PER_SESSION} calls a session. Main conversation only: a subagent's call is refused.
 Weigh the advice against what you verified yourself: where they conflict, say so. Never pass secrets or personal data.`
 
 const SYSTEM = `You advise an engineer's coding agent in the middle of its work. You see only the question and context below: no conversation, no files, no tools.
