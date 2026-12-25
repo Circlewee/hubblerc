@@ -1,29 +1,51 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
+import type { On } from 'claude-code'
 
 import { CALLS_PER_SESSION, failureText, readCalls } from '../hooks/advice/advice'
-import { standInForEngine, start } from './engine'
+import { standInForEngine as engineStandIn, start } from './engine'
 
-const WITH_MODEL = { options: { adviceModel: ' opus ' } }
+const COMMAND = { command: 'advice', origin: { kind: 'composer' as const }, presentation: { isFullscreen: true, columns: 200 } }
 const ASK = { question: 'A or B?', context: 'A is fast. B is safe.' }
+
+/** The engine's stand-in with the plugin's store. */
+function standInForEngine(on: On) {
+  const stored: Record<string, unknown> = {}
+  on('store.get', (_, e) => ({ value: stored[e.key] }))
+  on('store.set', (_, e) => {
+    stored[e.key] = e.value
+
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    delete stored[e.key]
+
+    return { value: undefined }
+  })
+
+  return engineStandIn(on)
+}
 
 const ask = async ($: Engine, input: Record<string, unknown> = ASK) =>
   (await $.tool.call({ tool: 'mcp__hubblerc__get_advice', ...input } as never)) as { result?: string; deny?: string }
+
+const advice = async ($: Engine, args: string) => ((await $.command.run({ ...COMMAND, args })) as { text?: string }).text
 
 test('with no model named there is no tool, and a call asks no model', async ($, on) => {
   const standIn = standInForEngine(on)
   await start($)
 
   expect(standIn.tools.some(tool => tool.name === 'get_advice')).toBe(false)
-  expect((await ask($)).deny).toContain('adviceModel')
+  expect((await ask($)).deny).toContain('/advice')
   expect(standIn.completions.length).toBe(0)
 })
 
-test('the named model gets the question and the context alone, through the session and not the API key, and its reply is the result', WITH_MODEL, async ($, on) => {
+test('the named model gets the question and the context alone, through the session and not the API key, and its reply is the result', async ($, on) => {
   const standIn = standInForEngine(on)
   standIn.messages = [{ role: 'user', text: 'SECRET TALK', toolUses: [] }]
   standIn.completion = 'Take B.'
   await start($)
+  await advice($, 'opus')
 
   expect(standIn.tools.some(tool => tool.name === 'get_advice')).toBe(true)
   const { result } = await ask($)
@@ -35,18 +57,20 @@ test('the named model gets the question and the context alone, through the sessi
   expect(standIn.anthropicCalls.length).toBe(0)
 })
 
-test('a call without context asks no model and takes none of the calls', WITH_MODEL, async ($, on) => {
+test('a call without context asks no model and takes none of the calls', async ($, on) => {
   const standIn = standInForEngine(on)
   await start($)
+  await advice($, 'opus')
 
   expect((await ask($, { question: 'A or B?' })).deny).toContain('question and context')
   expect(standIn.completions.length).toBe(0)
   expect((await ask($)).result).toContain('1/10번째')
 })
 
-test('calls made together are each counted, and past the cap none is sent; another session has its own', WITH_MODEL, async ($, on) => {
+test('calls made together are each counted, and past the cap none is sent; another session has its own', async ($, on) => {
   const standIn = standInForEngine(on)
   await start($)
+  await advice($, 'opus')
 
   const answers = await Promise.all(Array.from({ length: CALLS_PER_SESSION + 2 }, () => ask($)))
   expect(answers.filter(answer => answer.result !== undefined).length).toBe(CALLS_PER_SESSION)
@@ -57,10 +81,11 @@ test('calls made together are each counted, and past the cap none is sent; anoth
   expect((await ask($)).result).toContain('1/10번째')
 })
 
-test('a failed request says why and to go on without advice', WITH_MODEL, async ($, on) => {
+test('a failed request says why and to go on without advice', async ($, on) => {
   const standIn = standInForEngine(on)
   standIn.completion = null
   await start($)
+  await advice($, 'opus')
 
   expect((await ask($)).deny).toBe('조언을 받지 못했습니다(opus: API 오류 529 overloaded). 조언 없이 진행하세요.')
 })
@@ -70,4 +95,46 @@ test('the reasons without text, and a store of another shape', () => {
   expect(failureText({ isAnswered: false, reason: 'aborted' } as never)).toBe('시간 초과 또는 중단')
   expect(readCalls(undefined)).toEqual([])
   expect(readCalls({ a: 2, b: 'x' })).toEqual([['a', 2]])
+})
+
+test('/advice names the model at once, the tool with it; off stops the calls; a word that is no model changes nothing', async ($, on) => {
+  const standIn = standInForEngine(on)
+  await start($)
+
+  expect(await advice($, ' Opus ')).toBe('조언 모델: opus (다음 질문부터)')
+  expect(standIn.tools.filter(tool => tool.name === 'get_advice').length).toBe(1)
+  expect(await advice($, 'claude-fable-5-2')).toBe('조언 모델: claude-fable-5-2')
+  await ask($)
+  expect(standIn.completions[0]?.model).toBe('claude-fable-5-2')
+  expect(await advice($, 'opsu')).toContain('조언 모델: claude-fable-5-2 (바꾸지 않음)')
+
+  expect(await advice($, 'off')).toBe('조언 모델: 꺼짐')
+  expect((await ask($)).deny).toContain('꺼져 있습니다')
+  expect(standIn.completions.length).toBe(1)
+})
+
+test('a new session keeps the model named before', async ($, on) => {
+  const standIn = standInForEngine(on)
+  await start($)
+  await advice($, 'sonnet')
+  standIn.tools = []
+  await start($)
+
+  expect(standIn.tools.some(tool => tool.name === 'get_advice')).toBe(true)
+  expect((await ask($)).result).toContain('(sonnet ·')
+})
+
+test('/advice alone asks which model; closed, it changes nothing', async ($, on) => {
+  let label: string | null = 'fable'
+  on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
+    const question = e.questions[0]?.question ?? ''
+
+    return label === null ? { deny: 'dismissed' } : { result: { questions: e.questions, answers: { [question]: label } } as never }
+  })
+  standInForEngine(on)
+  await start($)
+
+  expect(await advice($, '')).toBe('조언 모델: fable (다음 질문부터)')
+  label = null
+  expect(await advice($, '')).toContain('조언 모델: fable (바꾸지 않음)')
 })

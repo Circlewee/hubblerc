@@ -1,7 +1,7 @@
 import { atom, read } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import { configureAdvice, registerAdviceTool, serveAdviceTool } from './advice/advice'
+import { answerAdviceCommand, registerAdvice, serveAdviceTool } from './advice/advice'
 import { completeTurn, isIgnoredTool, noteFiveHourUsed, noteMainTurn, noteShellChanges, recordRun, startTurn, trackLines, trackPrompts, watchShellBefore } from './activity/activity'
 import { rememberAnswer, startAutoEffort } from './effort/auto-effort'
 import { effortWord, noteEffortChange, noteTurnDone, resetEffortRecord } from './effort/effort-record'
@@ -42,7 +42,6 @@ export const register: Register = (on, options) => {
   const layout = layoutOption(options.layout)
   const autoByDefault = options.autoEffort === true
   configureLikely(options)
-  configureAdvice(options)
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -56,7 +55,7 @@ export const register: Register = (on, options) => {
     startTodoJudge()
     await registerRelayTool($).catch(() => undefined)
     await registerFindSessionTool($).catch(() => undefined)
-    await registerAdviceTool($).catch(() => undefined)
+    await registerAdvice($).catch(() => undefined)
     await startLikely($).catch(() => undefined)
     await registerLikelyCommand($).catch(() => undefined)
     await startDevice($).catch(() => undefined)
@@ -209,6 +208,7 @@ export const register: Register = (on, options) => {
   serveTodoTool(on)
   serveFindSessionTool(on)
   serveAdviceTool(on)
+  answerAdviceCommand(on)
   holdEditFocus(on)
   serveRelayTool(on)
   answerLikelyCommand(on)
