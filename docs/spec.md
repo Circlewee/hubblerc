@@ -66,7 +66,7 @@ relay  light running 1 done 1 │ 2026-11-19-demo ready 2 · 결정 1
 - 표에 줄이 없는 모델은 판정을 기다리지 않고 엔진 effort로 나가며 `auto 기준 없음`으로 보인다(판정은 기록용으로 돈다).
 - 화면의 `auto <값>`은 그 답변이 실제로 나간 값이다(대체값 포함).
 
-모델별 effort 표(`hooks/effort/effort-table.ts`, 2026-11-11 사용자와 확정, Opus 5.6 줄은 2026-12-25). 버전까지 든 모델 id로 찾고(`[1m]` 꼬리는 뗌), 앞 모델의 줄을 새 모델에 물려주지 않는다.
+모델별 effort 표(`hooks/effort/effort-table.ts`, 2026-11-11 사용자와 확정, Opus 5.6·Sonnet 5.6 줄은 2026-12-25). 버전까지 든 모델 id로 찾고(`[1m]` 꼬리는 뗌), 앞 모델의 줄을 새 모델에 물려주지 않는다.
 
 | 모델 id | ask | routine | hard | long |
 |---|---|---|---|---|
@@ -74,6 +74,7 @@ relay  light running 1 done 1 │ 2026-11-19-demo ready 2 · 결정 1
 | `claude-opus-5-6` | low | medium | high | xhigh |
 | `claude-fable-5-2` | low | medium | high | xhigh |
 | `claude-sonnet-5-5` | medium | high | xhigh | xhigh |
+| `claude-sonnet-5-6` | medium | medium | xhigh | xhigh |
 | `claude-haiku-5-5` | medium | high | xhigh | xhigh |
 
 - 규칙: `ask`는 점수가 무너지기 직전의 가장 낮은 레벨. `routine`은 일상 코딩 평가에서 `high`와 약 3점 안인 가장 낮은 레벨. `hard`는 한 단계 더 올려도 비용 2배 이상에 약 3점 미만밖에 못 얻는 레벨. `long`은 `hard` 한 단계 위이되 xhigh를 넘지 않는다(auto는 max를 보내지 않는다).
@@ -81,6 +82,10 @@ relay  light running 1 done 1 │ 2026-11-19-demo ready 2 · 결정 1
   - `ask` low와 `long` xhigh는 규칙대로다. `routine`은 규칙대로면 low인데 medium으로 했다 [Claude 제안, 사용자 승인 2026-12-25]. 제안 이유: 공식 문서와 Anthropic 블로그가 일상 작업에 medium을 권하고, low에서 확인을 건너뛰는지에 대한 자료가 없으며, 비용 차이가 약 1.1배다.
   - `hard`는 규칙으로 정해지지 않는다(코딩 평가 둘과 지수에서 max 전까지 비용이 2배가 되는 단계가 없음). high로 했다 [Claude 제안, 사용자 승인 2026-12-25]. 제안 이유: xhigh는 코딩 평가 둘에서 +1.9점·-0.2점에 비용 1.4~1.7배 [확인: 시스템 카드 차트 좌표에서 읽음], 지수 +1점에 시간 1.5배.
   - 실제 세션 [확인: 2026-12-25, `claude -p` 4턴 1회]: `ask` → low, `hard` → high로 나갔고, effort가 바뀐 직후 캐시 읽기는 98.7%·97.3%(안 바뀐 턴은 99.3%)였다.
+- Sonnet 5.6(2026-12-25): 단계마다 점수가 고르게 오른다. FrontierCode 2.0은 42.1·46.6·49.5·52.1·52.0%, CursorBench 4.1은 48.5·51.1·53.7·57.0·58.9% [확인: 시스템 카드 8.4·8.7절, 본문에 없는 칸은 차트 좌표에서 읽음], Artificial Analysis 지수 v5.1은 46·49·54·57·59 [확인: 모델 페이지].
+  - `ask`·`routine` medium [Claude 제안, 사용자 승인]: low는 medium보다 코딩에서 2.7~4.5점 낮고 공식 문서가 확인을 덜 한다고 적는다. medium은 코딩에서 high와 2.5~2.9점 차이라 규칙의 3점 기준에 겨우 든다.
+  - `hard` xhigh [사용자 결정]: high보다 코딩에서 +2.5·+3.4점, 지수 +3점에 비용 1.6~2배로 규칙의 경계다. xhigh → max는 0~2점에 2.3~2.9배라 멈춘다. `long`은 규칙대로 xhigh.
+  - 실제 세션 [확인: 2026-12-25, `claude -p` 2턴 1회]: `ask` → medium, `hard` → xhigh로 나갔고, 바뀐 직후 캐시 읽기는 98.6%였다.
 - `long`의 뜻: 아무도 지켜보지 않는 30분 이상의 작업. `high` 위 레벨이 점수를 더 얻은 평가가 그 크기였다.
 - 출처: Anthropic의 effort 스윕(시스템 카드, 출시 글, "Optimizing for cost and intelligence" 페이지, Fable 5.2 프롬프트 안내)과 독립 측정 둘(Artificial Analysis 지수, ARC Prize). 칸마다의 수치는 이전 판과 이 체크아웃의 `reports/Claude 모델 effort별 벤치마크 지표.md`(git 제외)에 있다.
 - 한계: 발표된 스윕은 모두 어려운 코딩·에이전트 과제라 `ask`·`routine` 칸은 읽어 낸 것이지 잰 것이 아니다. 대부분 한두 번 돌린 값이라 이웃 레벨 사이 1~2점은 뜻이 없을 수 있다. Haiku 5.5 줄은 독립 출처 둘뿐이라 가장 약하다. Fable 5.2 `long`은 출처가 high와 xhigh로 갈려 사용자가 xhigh를 골랐다.
@@ -380,7 +385,7 @@ Claude가 다른 모델에게 짧은 조언을 구하는 도구 `mcp__hubblerc__
 | 기능 | 이벤트 때 드는 것 |
 |---|---|
 | 셸 변경 추적 | 파일을 바꿀 수 있는 첫 호출 직전 git 4개, 답변 끝 3개(그 호출이 스냅샷을 기다림) |
-| auto effort | 메인 질문마다 Haiku 완성 1번, 첫 요청 대기 최대 4.5초(표에 줄이 있는 모델만. Opus 5.6은 2026-12-25부터 기다린다), 기록 `tee -a` 2~3개 |
+| auto effort | 메인 질문마다 Haiku 완성 1번, 첫 요청 대기 최대 4.5초(표에 줄이 있는 모델만. Opus 5.6·Sonnet 5.6은 2026-12-25부터 기다린다), 기록 `tee -a` 2~3개 |
 | ultracode | `/effort` 실행 때만 `tail`+`grep` 2번 |
 | Bash 설명 지시 | 도구 설명에 약 50토큰 |
 | 할 일 | 메인 답변마다 store 읽기 1번. 되돌리기 5분 확인은 이미 받는 이벤트(질문 시작·답변 끝·입력창 편집)에서 시각 비교 1번, 타이머 없음(2026-11-30). 도구 설명 약 200토큰(설명 약 420자 + 스키마 [추정], ToolSearch 뒤라 부를 때만). 입력칸에 글자를 칠 때마다 줄 수 계산 1번(상태 쓰기 없음), 줄 수가 바뀔 때만 다시 그리기 1번 |

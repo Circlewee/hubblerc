@@ -42,6 +42,9 @@ export const EFFORT_TABLE: Readonly<Record<string, Readonly<Record<TaskKind, Eff
   // medium 7 to 15 points under high on coding; xhigh +5.3 on CursorBench and +8 on the AA index.
   // hard xhigh (2026-11-11, the person's decision to follow the rule): high to xhigh still buys over 3 points (+8 AA, +5.3 CursorBench) for 2.5 times.
   'claude-sonnet-5-5': { ask: 'medium', routine: 'high', hard: 'xhigh', long: 'xhigh' },
+  // 2026-12-25. A steady slope, no fall: low 2.7 to 4.5 under medium on the coding sets and said to check its work less; medium 2.5 to 2.9 under high there.
+  // hard xhigh (the person's decision, at the rule's edge): +2.5 on FrontierCode 2.0, +3.4 on CursorBench 4.1, +3 on the AA index for 1.6 to 2 times; max no higher on FrontierCode.
+  'claude-sonnet-5-6': { ask: 'medium', routine: 'medium', hard: 'xhigh', long: 'xhigh' },
   // No coding sweep published: from the AA index (19, 25, 30, 35, 36) and ARC-AGI-2 alone. The weakest row.
   // hard xhigh (2026-11-11, the person's decision to follow the rule): high to xhigh buys +5 on the AA index for 1.6 times.
   'claude-haiku-5-5': { ask: 'medium', routine: 'high', hard: 'xhigh', long: 'xhigh' },
